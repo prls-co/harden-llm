@@ -1,4 +1,48 @@
+import { spawnSync } from "node:child_process";
 import { selectTasks } from "./run-test-tier.mjs";
+
+// Read the same focused commands and expected test names that maintainers use.
+export function focusedGoCases(spec, requiredIds) {
+  const table = spec.split(/^#### Focused Go cases$/m)[1]?.split(/^#{2,4} /m)[0] ?? "";
+  const cases = [];
+  for (const line of table.split("\n").filter(line => line.startsWith("| TEST-"))) {
+    const match = line.match(/^\| (TEST-\d+) \| `go test (\.\/[\w/-]+) -run '([^']+)' -count=1` \| (.+) \|$/);
+    if (!match) throw new Error(`invalid focused Go command: ${line}`);
+    const [, id, directory, pattern, expected] = match;
+    const names = expected.split(", ").map(cell => {
+      const name = cell.match(/^`(Test\w+(?:\/[\w.-]+)*(?:\/\{fixtures\/interactions\/[\w-]+\.json\})?)`$/)?.[1];
+      if (!name) throw new Error(`${id} has invalid expected test ${cell}`);
+      return name;
+    });
+    if (cases.some(test => test.id === id)) throw new Error(`duplicate focused Go case ${id}`);
+    cases.push({ id, directory, pattern, names });
+  }
+  for (const id of requiredIds) {
+    if (!cases.some(test => test.id === id)) throw new Error(`missing focused Go case ${id}`);
+  }
+  return cases;
+}
+
+export function verifyGoPasses({ id, names }, pkg, output) {
+  const passed = new Set();
+  for (const line of output.split("\n")) {
+    if (!line) continue;
+    const event = JSON.parse(line);
+    if (event.Package === pkg && event.Action === "pass" && event.Test) passed.add(event.Test);
+  }
+  const missing = names.filter(name => !passed.has(name));
+  if (missing.length) throw new Error(`${id} missing Go pass in ${pkg}: ${missing.join(", ")}`);
+}
+
+export function runFocusedGoCase(root, modulePath, witness) {
+  const { id, directory, pattern } = witness;
+  const result = spawnSync(process.env.GO || "go", ["test", "-json", directory, "-run", pattern, "-count=1"], {
+    cwd: root, encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`${id} Go command failed: ${result.stderr}\n${result.stdout.slice(-8000)}`);
+  verifyGoPasses(witness, modulePath + "/" + directory.slice(2), result.stdout);
+}
 
 // A fixture's input model, rather than its current rows, defines coverage.
 export function verifyInteractions(model) {
@@ -49,7 +93,7 @@ export function verifyInteractions(model) {
 // The reviewed reference cases start at TEST-452. New cases must declare their
 // gate in the canonical catalog; task registration stays solely in the manifest.
 // This checks source ownership and selection, not observed runtime execution.
-export function verifyCaseCoverage(manifest, backendSpec, frontendSpec, files) {
+export function verifyCaseCoverage(manifest, backendSpec, frontendSpec, files, parityPattern) {
   const sections = [...backendSpec.matchAll(/^### (TEST-(\d+)):([^]*?)(?=^### |^## |$(?![^]))/gm)];
   let checked = 0;
   for (const [, id, number, section] of sections) {
@@ -84,7 +128,10 @@ export function verifyCaseCoverage(manifest, backendSpec, frontendSpec, files) {
         if (command[0] === "node" && command[1] === "--test") return command.includes(file) && /^\s*test\s*\(/m.test(text);
         const goTests = [...text.matchAll(/^func (Test\w+)\(t \*testing\.T\)/gm)].map(m => m[1]);
         if (!goTests.length) return false;
-        if (command.join(" ") === "make test-unit") return file.endsWith("_test.go") && !text.startsWith("//go:build");
+        if (command.join(" ") === "make test-unit" || command.join(" ") === "make test-parity") {
+          if (!file.endsWith("_test.go") || text.startsWith("//go:build")) return false;
+          return command[1] === "test-unit" || goTests.some(name => parityPattern?.test(name));
+        }
         if (command[0] === "go" && command.includes("test")) {
           const run = command.indexOf("-run");
           if (run !== -1 && !goTests.some(name => new RegExp(command[run + 1]).test(name))) return false;

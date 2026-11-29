@@ -7,7 +7,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifyInteractions, verifyCaseCoverage } from "./test-coverage.mjs";
+import { focusedGoCases, runFocusedGoCase, verifyInteractions, verifyCaseCoverage } from "./test-coverage.mjs";
 
 import { loadManifest, selectTasks } from "./run-test-tier.mjs";
 
@@ -98,6 +98,34 @@ function assertCheapTask(task) {
   }
 }
 
+async function runFocusedCases(spec, fastTasks, parityPattern) {
+  const goMod = await fs.readFile(path.join(repositoryRoot, "go.mod"), "utf8");
+  const modulePath = goMod.match(/^module (\S+)$/m)?.[1];
+  if (!modulePath) fail("missing Go module path");
+  const counts = {};
+  for (const witness of focusedGoCases(spec, ["TEST-244", "TEST-403", "TEST-600"])) {
+    const owners = fastTasks.filter(task => task.testIds.includes(witness.id));
+    if (owners.length !== 1) fail(`${witness.id} needs one fast task owner`);
+    const names = [];
+    for (const name of witness.names) {
+      const matrix = name.match(/^(Test\w+)\/\{(.+)\}$/);
+      if (matrix) {
+        const model = JSON.parse(await fs.readFile(path.join(repositoryRoot, matrix[2]), "utf8"));
+        verifyInteractions(model);
+        names.push(...model.rows.map(row => `${matrix[1]}/${row.id}`));
+      } else {
+        names.push(name);
+      }
+    }
+    if (owners[0].command.join(" ") === "make test-parity" && !names.every(name => parityPattern.test(name.split("/")[0]))) {
+      fail(`${witness.id} has a named test excluded by its parity task`);
+    }
+    runFocusedGoCase(repositoryRoot, modulePath, { ...witness, names });
+    counts[witness.id] = names.length;
+  }
+  return counts;
+}
+
 async function main() {
   const manifest = await loadManifest(manifestPath);
   const makefile = await fs.readFile(makefilePath, "utf8");
@@ -116,7 +144,11 @@ async function main() {
     catch (error) { if (error.code !== "ENOENT") throw error; }
   }
   consumers.set("frontend/test/test_helper.exs", await fs.readFile(path.join(repositoryRoot, "frontend/test/test_helper.exs"), "utf8"));
-  verifyCaseCoverage(manifest, backendSpec, frontendSpec, consumers);
+  const parityRecipe = targetBody(makefile, "test-parity")?.find(line => line.startsWith("$(GO) test "));
+  const paritySelector = parityRecipe?.match(/^\$\(GO\) test \.\/\.\.\. -run '([^']+)' -count=1$/)?.[1];
+  if (!paritySelector) fail("test-parity must select default-tag Go tests with a known -run expression");
+  const parityPattern = new RegExp(paritySelector.replaceAll("$$", "$"));
+  verifyCaseCoverage(manifest, backendSpec, frontendSpec, consumers, parityPattern);
   verifyInteractions(JSON.parse(await fs.readFile(path.join(repositoryRoot, "fixtures/parity/source/combinatorial/retry-decision-matrix.json"), "utf8")));
   const verifyLine = "verify: format lint build test-static test-unit test-parity test-integration test-integration-race test-api test-observability test-race test-vulnerability";
   if (!makefile.includes(verifyLine)) fail("make verify dependency contract changed");
@@ -188,8 +220,8 @@ async function main() {
 
   const runnerContracts = manifest.tasks.find((task) => task.id === "runner-contracts");
   if (!runnerContracts) fail("manifest is missing the runner-contracts task");
-  if (!runnerContracts.command.includes("scripts/test/run_test_tier_test.mjs") || !runnerContracts.command.includes("scripts/test/test_resource_lifecycle_test.mjs") || !runnerContracts.command.includes("scripts/test/test_resource_measurement_test.mjs")) {
-    fail("runner-contracts must execute the runner, lifecycle, and measurement regressions");
+  if (!runnerContracts.command.includes("scripts/test/run_test_tier_test.mjs") || !runnerContracts.command.includes("scripts/test/test_resource_lifecycle_test.mjs") || !runnerContracts.command.includes("scripts/test/test_resource_measurement_test.mjs") || !runnerContracts.command.includes("scripts/test/test_coverage_test.mjs")) {
+    fail("runner-contracts must execute the runner, lifecycle, measurement, and coverage regressions");
   }
   if (!["T0", "T1", "T2"].includes(runnerContracts.tier) || runnerContracts.network !== "forbidden" || runnerContracts.servicePool || runnerContracts.container) {
     fail("runner-contracts must remain cheap, offline, and container-free");
@@ -300,7 +332,8 @@ async function main() {
   for (const primitive of ["HARDEN_LLM_TEST_OFFLINE", "HARDEN_LLM_TEST_NETWORK", "SIGTERM", "SIGKILL", "container.id", "truncatedOutputBytes"]) {
     if (!runner.includes(primitive)) fail(`runner is missing ${primitive}`);
   }
-  console.log(JSON.stringify({ accepted: true, manifest: path.relative(repositoryRoot, manifestPath), fastTaskCount: fastTasks.length }));
+  const focusedPasses = await runFocusedCases(backendSpec, fastTasks, parityPattern);
+  console.log(JSON.stringify({ accepted: true, manifest: path.relative(repositoryRoot, manifestPath), fastTaskCount: fastTasks.length, focusedPasses }));
 }
 
 main().catch((error) => {
