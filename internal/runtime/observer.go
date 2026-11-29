@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/prls-co/harden-llm/internal/retry"
@@ -17,6 +18,64 @@ type Observer interface {
 	StartRetry(context.Context, ExecutionTarget, string, retry.Classification, time.Duration) (context.Context, func(error))
 	StartValidation(context.Context, Connection, bool) (context.Context, func(error))
 	StartCache(context.Context, string) (context.Context, func(string, error))
+}
+
+// NoopObserver can be embedded by observers that only handle selected effects.
+type NoopObserver struct{}
+
+func (NoopObserver) StartCall(ctx context.Context, _ CallObservation) (context.Context, func(CallSummary, error)) {
+	return ctx, func(CallSummary, error) {}
+}
+
+func (NoopObserver) StartRuntime(ctx context.Context, _ CallObservation) (context.Context, func(error)) {
+	return ctx, func(error) {}
+}
+
+func (NoopObserver) StartProvider(ctx context.Context, _ ExecutionTarget, _ string) (context.Context, func(bool, error)) {
+	return ctx, func(bool, error) {}
+}
+
+func (NoopObserver) StartAttempt(ctx context.Context, _ ExecutionTarget, _ string, _ int) (context.Context, func(error)) {
+	return ctx, func(error) {}
+}
+
+func (NoopObserver) StartRetry(ctx context.Context, _ ExecutionTarget, _ string, _ retry.Classification, _ time.Duration) (context.Context, func(error)) {
+	return ctx, func(error) {}
+}
+
+func (NoopObserver) StartValidation(ctx context.Context, _ Connection, _ bool) (context.Context, func(error)) {
+	return ctx, func(error) {}
+}
+
+func (NoopObserver) StartCache(ctx context.Context, _ string) (context.Context, func(string, error)) {
+	return ctx, func(string, error) {}
+}
+
+// ObserverError projects the outcome without retaining the original error.
+func ObserverError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, ErrCacheIntegrity):
+		return ErrCacheIntegrity
+	default:
+		category := boundedCategory(retry.Classify(err, retry.Policy{}).Category)
+		return &retry.ProviderError{Category: category}
+	}
+}
+
+func boundedCategory(category retry.Category) retry.Category {
+	switch category {
+	case retry.CategoryNetwork, retry.CategoryRateLimit, retry.CategoryServer, retry.CategoryEmpty,
+		retry.CategoryProvider, retry.CategoryParse, retry.CategoryRefusal, retry.CategoryTimeout, retry.CategoryCanceled:
+		return category
+	default:
+		return retry.CategoryOther
+	}
 }
 
 // CallSummary excludes payloads, prepared operations and credentials.
@@ -55,14 +114,18 @@ func startCache(ctx context.Context, observer Observer, action string) (context.
 	if observer == nil {
 		return ctx, func(string, error) {}
 	}
-	return observer.StartCache(ctx, action)
+	cacheContext, finish := observer.StartCache(ctx, action)
+	return cacheContext, func(outcome string, err error) { finish(outcome, ObserverError(err)) }
 }
 
 func waitForRetry(ctx context.Context, observer Observer, target ExecutionTarget, callType string, classification retry.Classification, delay time.Duration, wait func(context.Context, time.Duration) error) (err error) {
 	if observer != nil {
 		var finish func(error)
-		ctx, finish = observer.StartRetry(ctx, target, callType, classification, delay)
-		defer func() { finish(err) }()
+		ctx, finish = observer.StartRetry(ctx, target, callType, retry.Classification{
+			Category: boundedCategory(classification.Category), Retryable: classification.Retryable,
+			Status: classification.Status, RetryAfter: classification.RetryAfter,
+		}, delay)
+		defer func() { finish(ObserverError(err)) }()
 	}
 	return wait(ctx, delay)
 }

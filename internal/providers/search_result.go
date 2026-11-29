@@ -31,7 +31,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 			e.addCall(runtime.SearchCall{Status: "completed", Action: &runtime.SearchAction{Type: "search", Query: prepared.webSearch.query}}, sources)
 		}
 	}
-	finalIndex := finalResponseOutput(response)
+	finalIndex := runtime.FinalResponseOutput(response)
 	citationTextSeen := false
 	for i, raw := range arrayValue(response["output"]) {
 		item := objectValue(raw)
@@ -46,7 +46,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 			for _, source := range e.array(a["sources"]) {
 				s := objectValue(source)
 				if s["type"] != "url" {
-					e.warn("unsupported_source_type")
+					e.warn(runtime.SearchWarningUnsupportedSourceType)
 					if url := stringValue(s["url"]); url != "" {
 						e.addSource(url, stringValue(s["title"]))
 					}
@@ -69,7 +69,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 			for _, annotation := range e.array(part["annotations"]) {
 				a := objectValue(annotation)
 				if a["type"] != "url_citation" {
-					e.warn("unsupported_citation_type")
+					e.warn(runtime.SearchWarningUnsupportedCitationType)
 					continue
 				}
 				url, title := stringValue(a["url"]), stringValue(a["title"])
@@ -77,13 +77,13 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 					continue
 				}
 				if !firstText || stringValue(part["text"]) != assistantText {
-					e.warn("citation_text_unavailable")
+					e.warn(runtime.SearchWarningCitationTextUnavailable)
 					continue
 				}
 				start, startOK := searchIndex(a["start_index"], false)
 				end, endOK := searchIndex(a["end_index"], false)
 				if !startOK || !endOK {
-					e.warn("invalid_citation")
+					e.warn(runtime.SearchWarningInvalidCitation)
 					continue
 				}
 				e.addCitation(url, title, start, end)
@@ -110,7 +110,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				}
 				e.addCall(runtime.SearchCall{ID: id, Status: "completed", Action: &runtime.SearchAction{Type: "search", Query: stringValue(objectValue(item["input"])["query"])}}, sources)
 			} else {
-				e.warn("invalid_call")
+				e.warn(runtime.SearchWarningInvalidCall)
 			}
 		}
 		if item["type"] == "web_search_tool_result" {
@@ -124,13 +124,13 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 		candidate := objectValue(raw)
 		grounding, groundingOK := candidate["groundingMetadata"].(map[string]any)
 		if candidate["groundingMetadata"] != nil && !groundingOK {
-			e.warn("malformed_metadata")
+			e.warn(runtime.SearchWarningMalformedMetadata)
 		}
 		if i == 0 {
 			entry := stringValue(objectValue(grounding["searchEntryPoint"])["renderedContent"])
 			result.EntryPointHTML = boundedWebSearchText(entry, 32768)
 			if result.EntryPointHTML != entry {
-				e.warn("entry_point_truncated")
+				e.warn(runtime.SearchWarningEntryPointTruncated)
 			}
 		}
 		queries := e.array(grounding["webSearchQueries"])
@@ -141,7 +141,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 		for _, chunk := range e.array(grounding["groundingChunks"]) {
 			web, webOK := objectValue(chunk)["web"].(map[string]any)
 			if !webOK {
-				e.warn("unsupported_source_type")
+				e.warn(runtime.SearchWarningUnsupportedSourceType)
 				continue
 			}
 			e.addSource(stringValue(web["uri"]), stringValue(web["title"]))
@@ -158,32 +158,4 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 		e.addSource(stringValue(source), "")
 	}
 	return result
-}
-
-// finalResponseOutput identifies the assistant message whose text owns the citations.
-// An explicit final answer takes precedence even when its content is empty.
-func finalResponseOutput(response map[string]any) int {
-	explicit, unlabeled := -1, -1
-	for i, raw := range arrayValue(response["output"]) {
-		item := objectValue(raw)
-		if item["type"] == "web_search_call" && item["status"] == "completed" {
-			unlabeled = -1
-			continue
-		}
-		if (item["type"] != nil && item["type"] != "message") || (item["role"] != nil && item["role"] != "assistant") {
-			continue
-		}
-		switch item["phase"] {
-		case "final_answer":
-			explicit = i
-		case nil, "":
-			if len(arrayValue(item["content"])) > 0 {
-				unlabeled = i
-			}
-		}
-	}
-	if explicit >= 0 {
-		return explicit
-	}
-	return unlabeled
 }

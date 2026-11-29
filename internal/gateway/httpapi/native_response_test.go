@@ -131,9 +131,31 @@ func TestOpenAIContractNativeResponseReplay(t *testing.T) {
 			if calls.Load() != 1 || cache.writes != 1 || stream.Header().Get("Cache-Status") != "harden-llm; hit" {
 				t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
 			}
-			for _, record := range cache.records {
+			for key, record := range cache.records {
 				if strings.Contains(string(record.ProviderResult), "opaque_marker") || strings.Contains(string(record.ProviderResult), "spoof") {
 					t.Fatal("cached excluded provider fields")
+				}
+				projection := decode(string(record.ProviderResult))
+				native := projection["nativeResponse"].(map[string]any)
+				if tc.protocol == "responses" {
+					native["output_text"] = "contradictory private text"
+				} else {
+					choice := native["choices"].([]any)[0].(map[string]any)
+					choice["message"].(map[string]any)["content"] = "contradictory private text"
+				}
+				body, err := json.Marshal(projection)
+				if err != nil {
+					t.Fatal(err)
+				}
+				record.ProviderResult = body
+				cache.records[key] = record
+			}
+			for _, stream := range []bool{false, true} {
+				body := fmt.Sprintf(`{"model":"fixture",%s,"stream":%t,"harden":{"cache":"cache","diagnostics":true}}`, tc.input, stream)
+				failed := postOrdinary(gateway, tc.path, body)
+				if failed.Code != http.StatusBadGateway || strings.Contains(failed.Body.String(), "contradictory private text") ||
+					strings.Contains(failed.Body.String(), "response.completed") || calls.Load() != 1 || cache.writes != 1 {
+					t.Fatalf("corrupted replay stream=%t HTTP %d body=%s calls=%d writes=%d", stream, failed.Code, failed.Body, calls.Load(), cache.writes)
 				}
 			}
 		})

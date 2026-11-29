@@ -5,6 +5,7 @@ package hardenllm_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"reflect"
@@ -25,6 +26,9 @@ type recoverySnapshotExecutor struct {
 func (e *recoverySnapshotExecutor) Prepare(ctx context.Context, c hardenllm.ProviderConnection, k hardenllm.ProviderCredential, call hardenllm.ProviderCall) (hardenllm.PreparedOperation, error) {
 	if e.onPrepare != nil {
 		e.onPrepare()
+	}
+	if len(call.Connections) != 0 {
+		return hardenllm.PreparedOperation{}, errors.New("provider received the runtime connection catalog")
 	}
 	e.mu.Lock()
 	e.prepared = append(e.prepared, c.ID+":"+call.ModelID+":"+k.APIKey)
@@ -97,6 +101,28 @@ func TestRecoverySnapshot(t *testing.T) {
 			t.Fatalf("caller changed in-flight policy: dispatches=%v cost=%v err=%v", e.dispatched, result.Accounting.Provider.Cost.KnownSubtotalUSD, err)
 		}
 	})
+	t.Run("repaired result replays without an enabled repair branch", func(t *testing.T) {
+		e := &recoverySnapshotExecutor{finalModel: "repair"}
+		opts := snapshotOptions(e)
+		opts.Cache = &contractCache{records: map[string]hardenllm.CacheRecord{}}
+		client, err := hardenllm.New(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := snapshotRequest()
+		request.CacheMode = hardenllm.CacheModeCache
+		fresh, err := client.Call(t.Context(), request)
+		if err != nil || !fresh.Cache.Written || len(e.dispatched) != 2 {
+			t.Fatalf("fresh cache=%+v dispatched=%v err=%v", fresh.Cache, e.dispatched, err)
+		}
+		request.RecoveryPolicy.JSONRepair = nil
+		replay, err := client.Call(t.Context(), request)
+		if err != nil || !replay.Cache.Served || len(e.dispatched) != 2 ||
+			!reflect.DeepEqual(fresh.Output, replay.Output) || !reflect.DeepEqual(fresh.ResultSource.Producer, replay.ResultSource.Producer) {
+			t.Fatalf("replayed=%#v dispatched=%v err=%v", replay, e.dispatched, err)
+		}
+	})
+
 	t.Run("repair uses exact connection key and attempt rates", func(t *testing.T) {
 		e := &recoverySnapshotExecutor{finalModel: "repair"}
 		opts := snapshotOptions(e)

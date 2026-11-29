@@ -69,6 +69,7 @@ func coreContractRequest() hardenllm.Request {
 }
 
 type contractObserver struct {
+	hardenllm.NoopObserver
 	mu               sync.Mutex
 	starts, finishes int
 	summary          hardenllm.CallSummary
@@ -79,24 +80,6 @@ func (o *contractObserver) StartCall(ctx context.Context, _ hardenllm.CallObserv
 	o.starts++
 	o.mu.Unlock()
 	return ctx, func(s hardenllm.CallSummary, _ error) { o.mu.Lock(); defer o.mu.Unlock(); o.finishes++; o.summary = s }
-}
-func (*contractObserver) StartRuntime(ctx context.Context, _ hardenllm.CallObservation) (context.Context, func(error)) {
-	return ctx, func(error) {}
-}
-func (*contractObserver) StartProvider(ctx context.Context, _ hardenllm.ObserverTarget, _ string) (context.Context, func(bool, error)) {
-	return ctx, func(bool, error) {}
-}
-func (*contractObserver) StartAttempt(ctx context.Context, _ hardenllm.ObserverTarget, _ string, _ int) (context.Context, func(error)) {
-	return ctx, func(error) {}
-}
-func (*contractObserver) StartRetry(ctx context.Context, _ hardenllm.ObserverTarget, _ string, _ hardenllm.RetryClassification, _ time.Duration) (context.Context, func(error)) {
-	return ctx, func(error) {}
-}
-func (*contractObserver) StartValidation(ctx context.Context, _ hardenllm.ProviderConnection, _ bool) (context.Context, func(error)) {
-	return ctx, func(error) {}
-}
-func (*contractObserver) StartCache(ctx context.Context, _ string) (context.Context, func(string, error)) {
-	return ctx, func(string, error) {}
 }
 
 type contractCache struct {
@@ -256,6 +239,29 @@ func TestStatelessContract(t *testing.T) {
 			t.Fatalf("cache invariant: %v calls=%d served=%v", err, e.calls, second.Cache.Served)
 		}
 	})
+	t.Run("prepare receives only the selected credential and attempt inputs", func(t *testing.T) {
+		e := &contractExecutor{prepare: func(connection hardenllm.ProviderConnection, cred hardenllm.ProviderCredential, call hardenllm.ProviderCall) {
+			if connection.ID != "primary" || cred.APIKey != "provider-secret-sentinel" ||
+				call.Connections != nil || call.Observer != nil || call.Progress != nil {
+				t.Error("executor received unexpected connection or orchestration values")
+			}
+		}}
+		options := coreContractOptions(e)
+		options.Connections["other"] = hardenllm.Connection{
+			ID: "other", Provider: "openai", Protocol: "responses", BaseURL: "https://other.example/v1", APIKey: "other-synthetic-key",
+		}
+		options.Observer = &contractObserver{}
+		client, err := hardenllm.New(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := coreContractRequest()
+		request.Progress = make(chan hardenllm.ProgressEvent, 16)
+		if _, err := client.Call(t.Context(), request); err != nil || e.calls != 1 {
+			t.Fatalf("calls=%d err=%v", e.calls, err)
+		}
+	})
+
 	t.Run("input snapshots stay detached across concurrent calls", func(t *testing.T) {
 		e := &contractExecutor{prepare: func(_ hardenllm.ProviderConnection, cred hardenllm.ProviderCredential, call hardenllm.ProviderCall) {
 			if cred.Headers["X-Fixture"] != "initial" {
@@ -309,6 +315,40 @@ func TestStatelessContract(t *testing.T) {
 			t.Fatalf("terminal capture: err=%v captures=%d calls=%d", err, captures, e.calls)
 		}
 	})
+	t.Run("capture preserves elapsed and retry durations", func(t *testing.T) {
+		dispatches := 0
+		e := &contractExecutor{execute: func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+			dispatches++
+			if dispatches == 1 {
+				return hardenllm.ProviderResult{ProviderDispatched: true}, &hardenllm.ProviderError{Status: 503, RetryAfter: 5 * time.Millisecond}
+			}
+			return hardenllm.ProviderResult{Output: "ok", ProviderDispatched: true}, nil
+		}}
+		client, err := hardenllm.New(coreContractOptions(e))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := coreContractRequest()
+		request.RecoveryPolicy.MaxAttempts = 2
+		request.RecoveryPolicy.RetryOn = []hardenllm.RecoveryCategory{"server_error"}
+		var capture hardenllm.DiagnosticCapture
+		request.CaptureDiagnostics = func(value hardenllm.DiagnosticCapture) { capture = value }
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		result, err := client.Call(ctx, request)
+		if err != nil || capture.ErrorCode != "" || len(capture.Trace.Attempts) != 2 {
+			t.Fatalf("capture=%+v err=%v", capture, err)
+		}
+		trace, wait := capture.Trace.Diagnostics, capture.Trace.Attempts[0].WaitDiagnostics
+		if wait == nil || wait.Planned != 5*time.Millisecond || wait.RetryAfter != 5*time.Millisecond ||
+			wait.Actual < 5*time.Millisecond || trace.TotalActualWait != wait.Actual ||
+			trace.Elapsed < wait.Actual || trace.Elapsed.Milliseconds() != result.Diagnostics.ElapsedMs ||
+			trace.EffectiveTimeout == nil || result.Diagnostics.EffectiveTimeoutMs == nil ||
+			trace.EffectiveTimeout.Milliseconds() != *result.Diagnostics.EffectiveTimeoutMs {
+			t.Fatalf("trace diagnostics=%#v wait=%#v REST diagnostics=%#v", trace, wait, result.Diagnostics)
+		}
+	})
+
 	t.Run("projection failure reports once and preserves inference", func(t *testing.T) {
 		e := &contractExecutor{execute: func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
 			r := hardenllm.ProviderResult{Output: "ok", ProviderDispatched: true}

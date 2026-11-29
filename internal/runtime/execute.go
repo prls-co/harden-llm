@@ -14,11 +14,15 @@ import (
 	"github.com/prls-co/harden-llm/internal/retry"
 )
 
-func Execute(
-	ctx context.Context, executor Executor, connection Connection, credential Credential,
-	call Call, config retry.Config,
-	cache Cache, cacheMode cachekey.Mode, cacheVersion, callID, traceID string,
-) (record CallRecord, err error) {
+type Invocation struct {
+	Binding     ResolvedConnection
+	Connections map[string]ResolvedConnection
+	Cache       CacheOptions
+	CallID      string
+	TraceID     string
+}
+
+func Execute(ctx context.Context, executor Executor, call Call, config retry.Config, invocation Invocation) (record CallRecord, err error) {
 	if ctx == nil {
 		return record, errors.New("runtime context is required")
 	}
@@ -28,7 +32,7 @@ func Execute(
 	if err := config.Policy.Validate(); err != nil {
 		return record, err
 	}
-	if connection.ID == "" {
+	if invocation.Binding.Connection.ID == "" {
 		return record, errors.New("runtime connection ID is required")
 	}
 	if call.CallType == "structured" && call.ValidateStructured == nil {
@@ -43,19 +47,27 @@ func Execute(
 	if config.Now == nil {
 		config.Now = time.Now
 	}
-	if cacheVersion == "" {
-		cacheVersion = cachekey.DefaultVersion
+	invocation.Cache.Mode, err = cachekey.ResolveMode(string(invocation.Cache.Mode))
+	if err != nil {
+		return record, err
 	}
-	if call.CallType == "structured" && config.Policy.UsesExplicitPlan() {
-		return executeRecoveryPlan(ctx, executor, connection, credential, call, config, cache, cacheMode, cacheVersion, callID, traceID)
-	}
-	if call.WebSearch {
+	invocation.Cache.Version = cachekey.NormalizeVersion(invocation.Cache.Version)
+	if call.WebSearch && call.SearchMemo == nil {
+		// Retries and fresh generation branches share one fallback-search memo.
 		call.SearchMemo = &sync.Map{}
 	}
+	if call.CallType == "structured" && config.Policy.UsesExplicitPlan() {
+		return executeRecoveryPlan(ctx, executor, call, config, invocation)
+	}
+	return executeOrdinary(ctx, executor, call, config, invocation)
+}
+
+func executeOrdinary(ctx context.Context, executor Executor, call Call, config retry.Config, invocation Invocation) (record CallRecord, err error) {
+	connection := invocation.Binding.Connection
 	selected := targetFromConnection(connection, call.ModelID)
 	ctx, finishRuntime := startRuntime(ctx, call.Observer, selected, call.CallType)
-	defer func() { finishRuntime(err) }()
-	record = newCallRecord(callID, traceID, selected, call.Origin, cacheMode, cacheVersion)
+	defer func() { finishRuntime(ObserverError(err)) }()
+	record = newCallRecord(invocation, selected, call.Origin)
 	startedAt := config.Now()
 	record.startTiming(ctx, startedAt)
 	progress := newProgressEmitter(ctx, call, config, &record, startedAt)
@@ -73,44 +85,22 @@ func Execute(
 	if err := executionContextError(ctx, config.Now()); err != nil {
 		return record, err
 	}
-	prepared, err := executor.Prepare(ctx, connection, credential, call)
+	prepared, err := prepareOperation(ctx, executor, invocation.Binding, call)
 	if err != nil {
 		return record, err
 	}
-	prepared = withCacheDomain(prepared, connection)
-	record.PreparedOperation = prepared
 	target := targetFromPrepared(connection, prepared)
-	if cacheMode != cachekey.ModeOff {
-		if cache == nil {
+	if invocation.Cache.Mode != cachekey.ModeOff {
+		if invocation.Cache.Store == nil {
 			return record, errors.New("runtime cache is required when cache mode is active")
 		}
-		record.Cache.OperationHash, err = cachekey.Hash(prepared.Operation, cacheVersion)
+		record.Cache.OperationHash, err = cachekey.Hash(prepared.Operation, invocation.Cache.Version)
 		if err != nil {
 			return record, err
 		}
-		if cacheMode == cachekey.ModeCache {
-			cacheContext, endCache := startCache(ctx, call.Observer, "lookup")
-			cached, found, cacheErr := cache.Get(cacheContext, record.Cache.OperationHash, cacheVersion)
-			if cacheErr != nil {
-				endCache("unknown", cacheErr)
-				return record, cacheErr
-			}
-			if found {
-				if admissionErr := admitCachedResult(cacheContext, connection, target, cached, call); admissionErr != nil {
-					endCache("unknown", admissionErr)
-					return record, NewCacheIntegrityError()
-				}
-				endCache("hit", nil)
-				record.serveCached(cached)
-				record.rememberBranchCache("original", target)
-				return record, nil
-			}
-			endCache("miss", nil)
-			record.Cache.Status = "miss"
-		} else {
-			record.Cache.Status = "refresh"
+		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call); served || err != nil {
+			return record, err
 		}
-		record.rememberBranchCache("original", target)
 	}
 
 	providerAccumulator := accounting.NewProviderAccumulator()
@@ -119,37 +109,26 @@ func Execute(
 			return record, err
 		}
 		started := config.Now()
-		preparedAttempt := prepared
-		preparedAttempt.StreamProgress = progress.streamCallback(func() {
+		result, failure, observation := progress.dispatch(ctx, executor, prepared, call, target, number, func() {
 			emitProgress("run.progress", number, false)
 		})
-		result, failure, observation := dispatchAttempt(ctx, executor, preparedAttempt, call, target, number)
-		record.AssistantText = result.AssistantText
-		progress.activeStream = nil
 		finished := config.Now().UTC()
 		failure = record.accountAttempt(&providerAccumulator, connection, &result, failure)
-		previousOutput := ""
 		if failure == nil {
 			var schemaRejected bool
-			failure, schemaRejected = admitProviderResult(observation.context, connection, call, result)
+			failure, schemaRejected = admitProviderResult(observation.attemptContext, connection, target, call, result)
 			if schemaRejected {
 				encoded, marshalErr := json.Marshal(result.Output)
 				if marshalErr != nil {
 					failure = marshalErr
 				} else {
-					previousOutput = string(encoded)
-					captureParseFailureResponse(&record, previousOutput)
+					record.captureParseFailureResponse(string(encoded))
 				}
 			}
 		}
-		observation.finishProvider(result.ProviderDispatched, failure)
-		if failure != nil {
-			captureProviderParseFailure(&record, failure, &previousOutput)
-		}
-		if contextErr := executionContextError(ctx, config.Now()); contextErr != nil {
-			failure = executionContextFailure(failure, contextErr)
-		}
-		classification := retry.Classify(failure, config.Policy)
+		record.captureParseFailureResponse(providerParseOutput(failure))
+		failure, classification := record.finalizeAttempt(ctx, config, observation, result, failure)
+
 		attemptRecord := AttemptRecord{
 			Number: number, Target: target, Repair: call.Repair != nil, Stage: stageOriginalGenerate,
 			Branch: "original", ReasoningEffort: call.ReasoningEffort,
@@ -158,10 +137,10 @@ func Execute(
 		record.Attempts = append(record.Attempts, attemptRecord)
 		record.Diagnostics.Stage = attemptRecord.Stage
 		emitProgress("run.progress", number, false)
-		observation.finishAttempt(failure)
+		observation.finishAttempt(ObserverError(failure))
 		if failure == nil {
-			result = record.acceptProviderResult(result, number, target)
-			record.writeCachedResult(ctx, cache, call.Observer, result, record.Cache.OperationHash, target, "generation")
+			record.acceptProviderResult(result, number, target)
+			record.writeCachedResult(ctx, invocation.Cache.Store, call.Observer, result, target, "generation")
 			return record, nil
 		}
 		if number == config.Policy.MaxAttempts || !classification.Retryable {
@@ -176,14 +155,14 @@ func Execute(
 	}
 }
 
-func newCallRecord(callID, traceID string, target ExecutionTarget, origin Origin, cacheMode cachekey.Mode, cacheVersion string) CallRecord {
+func newCallRecord(invocation Invocation, target ExecutionTarget, origin Origin) CallRecord {
 	return CallRecord{
-		CallID: callID, TraceID: traceID, SelectedTarget: target, GenerationTarget: target, Branch: "original",
+		CallID: invocation.CallID, TraceID: invocation.TraceID, SelectedTarget: target, GenerationTarget: target, Branch: "original",
 		Origin:       origin,
 		ResultSource: ResultSource{Kind: ResultSourceNone},
 		Accounting:   Accounting{Result: accounting.EmptyLedger(), Provider: accounting.EmptyLedger()},
 		Attempts:     []AttemptRecord{},
-		Cache:        CacheFacts{Mode: cacheMode, Status: "skipped", Version: cacheVersion},
+		Cache:        CacheFacts{Mode: invocation.Cache.Mode, Status: "skipped", Version: invocation.Cache.Version},
 	}
 }
 
@@ -203,7 +182,7 @@ func (record *CallRecord) finishDiagnostics(config retry.Config, startedAt time.
 	}
 	used := len(record.Attempts)
 	record.Diagnostics.AttemptsUsed = used
-	record.Diagnostics.AttemptsRemaining = max(config.Policy.MaxAttempts-used, 0)
+	record.Diagnostics.AttemptsRemaining = remainingAttempts(config.Policy.MaxAttempts, used)
 	record.Diagnostics.Elapsed = max(config.Now().Sub(startedAt), 0)
 	record.Diagnostics.Branch = record.Branch
 	record.Diagnostics.StopReason = record.StopReason
@@ -216,27 +195,46 @@ func (record *CallRecord) setResultPayload(result ProviderResult) {
 	record.Accounting.Result = result.Accounting
 }
 
-func (record *CallRecord) acceptProviderResult(result ProviderResult, number int, producer ExecutionTarget) ProviderResult {
-	if result.Search == nil {
-		result.Search = record.Search
-	}
+func (record *CallRecord) acceptProviderResult(result ProviderResult, number int, producer ExecutionTarget) {
 	record.setResultPayload(result)
 	record.ResultSource = ResultSource{Kind: ResultSourceProvider, AttemptNumber: number, Producer: &producer}
-	return result
 }
 
 // Preserve effect-owned uncertainty while the logical context still determines
 // cancellation/deadline classification. A local stop is not a remote outcome.
 func executionContextFailure(failure, contextErr error) error {
-	var uncertain interface{ InferenceUnconfirmed() bool }
-	var provider *retry.ProviderError
-	if (errors.As(failure, &uncertain) && uncertain.InferenceUnconfirmed()) || (errors.As(failure, &provider) && provider.Code == "execution_unconfirmed") {
+	if inferenceUnconfirmed(failure) {
 		if errors.Is(failure, contextErr) {
 			return failure
 		}
 		return errors.Join(contextErr, failure)
 	}
 	return contextErr
+}
+
+func inferenceUnconfirmed(failure error) bool {
+	var uncertain interface{ InferenceUnconfirmed() bool }
+	var provider *retry.ProviderError
+	return (errors.As(failure, &uncertain) && uncertain.InferenceUnconfirmed()) ||
+		(errors.As(failure, &provider) && provider.Code == "execution_unconfirmed")
+}
+
+func prepareOperation(ctx context.Context, executor Executor, binding ResolvedConnection, call Call) (PreparedOperation, error) {
+	// ProviderCall is a public alias. Keep its fields source-compatible while
+	// keeping credentials for other targets and runtime callbacks out of the effect.
+	call.Connections = nil
+	call.Observer = nil
+	call.Progress = nil
+	call.ValidateStructured = nil
+	prepared, err := executor.Prepare(ctx, binding.Connection, binding.Credential, call)
+	if err != nil {
+		return PreparedOperation{}, err
+	}
+	return withCacheDomain(prepared, binding.Connection), nil
+}
+
+func remainingAttempts(maxAttempts, used int) int {
+	return max(maxAttempts-used, 0)
 }
 
 func executionContextError(ctx context.Context, now time.Time) error {
@@ -256,56 +254,6 @@ func normalizedLedger(ledger Ledger) Ledger {
 		ledger.Cost = accounting.UnavailableCost()
 	}
 	return ledger
-}
-
-func admitResult(result ProviderResult, callType string, validateStructured func(any) error) error {
-	if accountingErr := validateLedger(result.Accounting); accountingErr != nil {
-		return accountingErr
-	}
-	if !acceptedOutput(result.Output) {
-		return &retry.ProviderError{Err: errors.New("provider returned no accepted output"), Code: "OUTPUT_REQUIRED", Category: retry.CategoryOther}
-	}
-	if searchErr := ValidateSearchResult(result.Search); searchErr != nil {
-		return &retry.ProviderError{Err: errors.New("provider search metadata is invalid"), Code: "SEARCH_INVALID", Category: retry.CategoryOther}
-	}
-	if callType == "structured" {
-		if validateStructured == nil {
-			return errors.New("runtime structured output validator is required")
-		}
-		return validateStructured(result.Output)
-	}
-	return nil
-}
-
-func admitCachedResult(ctx context.Context, connection Connection, target ExecutionTarget, cached CachedResult, call Call) error {
-	if err := validateCacheProducer(cached.Producer, target); err != nil {
-		return err
-	}
-	validateStructured := func(value any) error {
-		return validateStructuredValue(ctx, call.Observer, connection, false, call.ValidateStructured, value)
-	}
-	return admitResult(cached.ProviderResult, call.CallType, validateStructured)
-}
-
-func validateStructuredValue(ctx context.Context, observer Observer, connection Connection, repair bool, validator func(any) error, value any) error {
-	if validator == nil {
-		return errors.New("runtime structured output validator is required")
-	}
-	if observer == nil {
-		return validator(value)
-	}
-	validationContext, finish := observer.StartValidation(ctx, connection, repair)
-	_ = validationContext
-	err := validator(value)
-	finish(err)
-	return err
-}
-
-func validateCacheProducer(producer, expected ExecutionTarget) error {
-	if strings.TrimSpace(producer.ConnectionID) == "" || producer.Provider != expected.Provider || producer.Protocol != expected.Protocol || producer.Endpoint != expected.Endpoint || producer.ModelID != expected.ModelID {
-		return NewCacheIntegrityError()
-	}
-	return nil
 }
 
 func validateLedger(ledger Ledger) error {
@@ -328,7 +276,7 @@ func acceptedOutput(output any) bool {
 	return true
 }
 
-func accountingProviderError() error {
+func accountingProviderError() *retry.ProviderError {
 	return &retry.ProviderError{Err: errors.New("provider accounting is invalid"), Code: "ACCOUNTING_INVALID", Category: retry.CategoryOther}
 }
 
@@ -337,7 +285,7 @@ func combineAccountingFailure(existing error) error {
 	if existing == nil {
 		return accountingFailure
 	}
-	if errors.Is(existing, context.Canceled) || errors.Is(existing, context.DeadlineExceeded) {
+	if errors.Is(existing, context.Canceled) || errors.Is(existing, context.DeadlineExceeded) || inferenceUnconfirmed(existing) {
 		return existing
 	}
 	var providerError *retry.ProviderError
@@ -348,16 +296,11 @@ func combineAccountingFailure(existing error) error {
 	case "ENDPOINT_POLICY", "TLS_OR_TRANSPORT_CONFIGURATION", "RESPONSE_TOO_LARGE":
 		return existing
 	}
-	var accountingError *retry.ProviderError
-	if !errors.As(accountingFailure, &accountingError) {
-		return accountingFailure
-	}
-	merged := *accountingError
-	merged.Status = providerError.Status
-	merged.RetryAfter = providerError.RetryAfter
-	merged.ProviderRequestID = providerError.ProviderRequestID
-	merged.Type = providerError.Type
-	return &merged
+	accountingFailure.Status = providerError.Status
+	accountingFailure.RetryAfter = providerError.RetryAfter
+	accountingFailure.ProviderRequestID = providerError.ProviderRequestID
+	accountingFailure.Type = providerError.Type
+	return accountingFailure
 }
 
 func targetFromConnection(connection Connection, modelID string) ExecutionTarget {
@@ -371,33 +314,28 @@ func targetFromPrepared(connection Connection, prepared PreparedOperation) Execu
 	target := targetFromConnection(connection, prepared.Operation.Model)
 	target.Protocol = prepared.Operation.Protocol
 	target.Endpoint = prepared.Operation.Endpoint.Identity
-	target.ModelID = prepared.Operation.Model
 	if prepared.Operation.ResponseProjection.Provider != "" {
 		target.Provider = prepared.Operation.ResponseProjection.Provider
 	}
 	return target
 }
 
-func captureProviderParseFailure(record *CallRecord, err error, previousOutput *string) {
+func providerParseOutput(err error) string {
 	var providerError *retry.ProviderError
-	if !errors.As(err, &providerError) || providerError.Category != retry.CategoryParse || providerError.RawResponse == "" {
-		return
+	if errors.As(err, &providerError) && providerError.Category == retry.CategoryParse {
+		return providerError.RawResponse
 	}
-	*previousOutput = providerError.RawResponse
-	captureParseFailureResponse(record, providerError.RawResponse)
+	return ""
 }
 
-func captureParseFailureResponse(record *CallRecord, raw string) {
-	if record == nil || len(record.ParseFailureResponse) > 0 || raw == "" {
+func (record *CallRecord) captureParseFailureResponse(raw string) {
+	if len(record.ParseFailureResponse) > 0 || raw == "" {
 		return
 	}
-	encoded, err := json.Marshal(map[string]any{
+	record.ParseFailureResponse, _ = json.Marshal(map[string]string{
 		"schemaVersion": "harden-llm.parse-failure.v1",
 		"rawResponse":   raw,
 	})
-	if err == nil {
-		record.ParseFailureResponse = encoded
-	}
 }
 
 func resolveAttemptCost(ledger Ledger, connection Connection) (accounting.Cost, error) {

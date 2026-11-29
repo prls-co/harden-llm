@@ -182,10 +182,11 @@ func TestWebSearchCacheHitSkipsJinaFallback(t *testing.T) {
 		Producer:       runtime.ExecutionTarget{ConnectionID: connection.ID, Provider: connection.Provider, Protocol: "openai.responses", Endpoint: provider.URL + "/v1", ModelID: "gpt-5.6-luna"},
 	}}
 	record, err := runtime.Execute(
-		context.Background(), router, connection, runtime.Credential{APIKey: "fixture-secret"},
-		runtime.Call{ModelID: "gpt-5.6-luna", CallType: "text", Messages: providerMessages("", "cached search"), WebSearch: true},
-		retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, cache, cachekey.ModeCache, cachekey.DefaultVersion, "call", "trace",
-	)
+		context.Background(), router, runtime.Call{ModelID: "gpt-5.6-luna", CallType: "text", Messages: providerMessages("", "cached search"), WebSearch: true}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, runtime.Invocation{
+			Binding: runtime.ResolvedConnection{Connection: connection, Credential: runtime.Credential{APIKey: "fixture-secret"}},
+			Cache:   runtime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: cachekey.DefaultVersion},
+			CallID:  "call", TraceID: "trace",
+		})
 	if err != nil {
 		t.Fatalf("runtime.Execute: %v", err)
 	}

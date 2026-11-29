@@ -844,7 +844,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 	t.Run("attempt timeout during search remains network while parent lives", func(t *testing.T) {
 		searcher := &recoveryBlockingSearcher{}
 		router := newRouter(t, searcher)
-		record, err := runtime.Execute(context.Background(), router, connection, credential, call(10), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+		record, err := runtime.Execute(context.Background(), router, call(10), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), runtime.Invocation{
+			Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+			Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+			CallID:  "call", TraceID: "trace",
+		})
 		classification := retry.Classify(err, retry.DefaultPolicy())
 		if err == nil || classification.Category != retry.CategoryNetwork || len(record.Attempts) != 2 || searcher.calls.Load() != 2 {
 			t.Fatalf("attempt timeout record=%#v calls=%d classification=%#v error=%v", record, searcher.calls.Load(), classification, err)
@@ -864,7 +868,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 			err    error
 		}, 1)
 		go func() {
-			record, err := runtime.Execute(ctx, router, connection, credential, call(500), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+			record, err := runtime.Execute(ctx, router, call(500), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), runtime.Invocation{
+				Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+				Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+				CallID:  "call", TraceID: "trace",
+			})
 			resultCh <- struct {
 				record runtime.CallRecord
 				err    error
@@ -899,7 +907,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 			err    error
 		}, 1)
 		go func() {
-			record, err := runtime.Execute(ctx, router, connection, credential, call(500), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+			record, err := runtime.Execute(ctx, router, call(500), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), runtime.Invocation{
+				Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+				Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+				CallID:  "call", TraceID: "trace",
+			})
 			resultCh <- struct {
 				record runtime.CallRecord
 				err    error
@@ -931,7 +943,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 			apiKey: "fixture", baseURL: mustURL(t, "https://s.jina.ai/"), timeout: 5 * time.Millisecond, maxResponseBytes: defaultJinaMaxResponseBytes,
 		}
 		router := newRouter(t, jina)
-		record, err := runtime.Execute(context.Background(), router, connection, credential, call(50), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+		record, err := runtime.Execute(context.Background(), router, call(50), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), runtime.Invocation{
+			Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+			Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+			CallID:  "call", TraceID: "trace",
+		})
 		if err == nil || retry.Classify(err, retry.DefaultPolicy()).Category != retry.CategoryNetwork || len(record.Attempts) != 2 || requests.Load() != 2 {
 			t.Fatalf("Jina-local timeout record=%#v requests=%d error=%v", record, requests.Load(), err)
 		}
@@ -946,7 +962,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 			<-request.Context().Done()
 			return nil, request.Context().Err()
 		})}
-		record, err := runtime.Execute(context.Background(), router, connection, credential, call(10), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+		record, err := runtime.Execute(context.Background(), router, call(10), config(retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}), runtime.Invocation{
+			Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+			Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+			CallID:  "call", TraceID: "trace",
+		})
 		if err == nil || retry.Classify(err, retry.DefaultPolicy()).Category != retry.CategoryNetwork || len(record.Attempts) != 2 || searcher.calls != 1 || modelRequests.Load() != 2 {
 			t.Fatalf("memo/model timeout record=%#v search=%d model=%d error=%v", record, searcher.calls, modelRequests.Load(), err)
 		}
@@ -962,7 +982,11 @@ func TestRecoveryIntegrityTimeout(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			searcher := &recoveryBlockingSearcher{}
 			router := newRouter(t, searcher)
-			record, err := runtime.Execute(context.Background(), router, connection, credential, call(10), config(test.policy), nil, cachekey.ModeOff, "operation-v2", "call", "trace")
+			record, err := runtime.Execute(context.Background(), router, call(10), config(test.policy), runtime.Invocation{
+				Binding: runtime.ResolvedConnection{Connection: connection, Credential: credential},
+				Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
+				CallID:  "call", TraceID: "trace",
+			})
 			if err == nil || len(record.Attempts) != 1 || searcher.calls.Load() != 1 {
 				t.Fatalf("control record=%#v calls=%d error=%v", record, searcher.calls.Load(), err)
 			}

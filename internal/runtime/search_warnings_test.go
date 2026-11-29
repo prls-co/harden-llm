@@ -21,10 +21,9 @@ func TestSearchWarningsValidation(t *testing.T) {
 		{"warning bound", make([]string, 13), true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result := &SearchResult{Mode: "native", Sources: []SearchSource{}, CostStatus: "unavailable", Warnings: tc.warnings, Incomplete: tc.incomplete}
-			if err := ValidateSearchResult(result); (err == nil) != tc.valid {
-				t.Fatalf("valid=%v, err=%v", tc.valid, err)
-			}
+			result := nativeSearchFixture()
+			result.Warnings, result.Incomplete = tc.warnings, tc.incomplete
+			assertSearchValidity(t, result, tc.valid)
 		})
 	}
 }

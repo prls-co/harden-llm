@@ -53,6 +53,15 @@ func TestResponsesSearchProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var native map[string]json.RawMessage
+	if err := json.Unmarshal(fixture, &native); err != nil {
+		t.Fatal(err)
+	}
+	native["output_text"] = json.RawMessage(`"Searching...Alpha café 🚲 beta."`)
+	fixture, err = json.Marshal(native)
+	if err != nil {
+		t.Fatal(err)
+	}
 	structured, err := os.ReadFile("../../providers/testdata/web_search/openai_structured.json")
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +143,9 @@ func TestResponsesSearchProjection(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
+			if result["output_text"] != "Alpha café 🚲 beta." {
+				t.Fatalf("aggregate text includes a preliminary search message: %q", result["output_text"])
+			}
 			items, ok := result["output"].([]any)
 			if !ok || len(items) != 3 {
 				t.Fatalf("search calls missing: %#v", result["output"])
@@ -193,7 +205,7 @@ func TestResponsesSearchProjection(t *testing.T) {
 					completed, _ = event["response"].(map[string]any)
 				}
 			}
-			if completed == nil || !reflect.DeepEqual(finished, completed["output"]) {
+			if completed == nil || completed["output_text"] != result["output_text"] || !reflect.DeepEqual(finished, completed["output"]) {
 				t.Fatalf("stream output disagrees with completed response: %v / %#v", names, completed)
 			}
 			joined := strings.Join(names, ",")

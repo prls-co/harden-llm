@@ -473,7 +473,7 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		t.Helper()
 		before := executor.executed
 		result, err := client.Call(context.Background(), request)
-		if err == nil || !strings.Contains(err.Error(), "CACHE_INTEGRITY") || result.Output != nil || result.ResultSource.Kind != ResultSourceNone || result.Cache.Served || result.Cache.Written || executor.executed != before {
+		if !errors.Is(err, ErrCacheIntegrity) || result.Output != nil || result.ResultSource.Kind != ResultSourceNone || result.Cache.Served || result.Cache.Written || executor.executed != before {
 			t.Fatalf("cache admission result=%#v error=%v executions=%d want=%d", result, err, executor.executed, before)
 		}
 	}
@@ -496,6 +496,31 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		if !ok || value["id"] != json.Number("9007199254740993") || value["fraction"] != json.Number("0.12345678901234567890123456789") || !reflect.DeepEqual(fresh.Output, replayed.Output) || executor.executed != 1 {
 			t.Fatalf("precision replay fresh=%#v cached=%#v calls=%d", fresh.Output, replayed.Output, executor.executed)
 		}
+	})
+
+	t.Run("legacy padded cache version shares the canonical identity", func(t *testing.T) {
+		cache := &memoryCache{records: make(map[string]CacheRecord)}
+		client, executor := newClient(t, cache, fixtureProviderResult())
+		request := baseRequest()
+		request.CacheVersion = "  operation-v2  "
+		fresh, err := client.Call(t.Context(), request)
+		if err != nil || fresh.Cache.Version != "operation-v2" {
+			t.Fatalf("fresh cache=%#v err=%v", fresh.Cache, err)
+		}
+		record := cache.records[fresh.Cache.OperationHash]
+		if record.CacheVersion != "operation-v2" {
+			t.Fatalf("stored version=%q", record.CacheVersion)
+		}
+		record.CacheVersion = " operation-v2 "
+		cache.records[fresh.Cache.OperationHash] = record
+		request.CacheVersion = "operation-v2"
+		replay, err := client.Call(t.Context(), request)
+		if err != nil || !replay.Cache.Served || replay.Cache.OperationHash != fresh.Cache.OperationHash || executor.executed != 1 {
+			t.Fatalf("legacy replay cache=%#v dispatches=%d err=%v", replay.Cache, executor.executed, err)
+		}
+		record.CacheVersion = ""
+		cache.records[fresh.Cache.OperationHash] = record
+		assertRejected(t, client, request, executor)
 	})
 
 	t.Run("text zero and structured scalar values remain present", func(t *testing.T) {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 
 	"github.com/prls-co/harden-llm/internal/accounting"
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -21,302 +20,267 @@ const (
 	stageRerunRepairEscalate    = "rerun.repair.escalation"
 )
 
-type plannedWork struct {
-	call              Call
-	connection        Connection
-	credential        Credential
-	generationBinding ResolvedConnection
-	target            ExecutionTarget
-	prepared          PreparedOperation
-	generationCall    Call
-	branch            string
-	stage             string
-	lastAttempt       int
-	history           []RepairHistoryEntry
-	generationTarget  ExecutionTarget
-	generationHash    string
+type recoveryStage struct {
+	name   string
+	branch string
+	target *retry.RecoveryTarget
+	repair bool
 }
 
-func executeRecoveryPlan(
-	ctx context.Context, executor Executor, connection Connection, credential Credential,
-	call Call, config retry.Config,
-	cache Cache, cacheMode cachekey.Mode, cacheVersion, callID, traceID string,
-) (record CallRecord, err error) {
-	baseCall := call
-	selected := targetFromConnection(connection, call.ModelID)
+type generationBranch struct {
+	binding ResolvedConnection
+	call    Call
+	target  ExecutionTarget
+	history []RepairHistoryEntry
+	search  *SearchResult
+}
+
+type plannedWork struct {
+	stage       recoveryStage
+	binding     ResolvedConnection
+	call        Call
+	target      ExecutionTarget
+	prepared    PreparedOperation
+	lastAttempt int
+}
+
+type recoveryPlan struct {
+	executor   Executor
+	baseCall   Call
+	invocation Invocation
+	policy     retry.Policy
+}
+
+func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, config retry.Config, invocation Invocation) (record CallRecord, err error) {
+	selected := targetFromConnection(invocation.Binding.Connection, call.ModelID)
 	ctx, finishRuntime := startRuntime(ctx, call.Observer, selected, call.CallType)
-	defer func() { finishRuntime(err) }()
-	if call.WebSearch && call.SearchMemo == nil {
-		// One memo belongs to the whole logical call. Repair calls disable search,
-		// while a fresh rerun may reuse the generation's memoized fallback.
-		baseCall.SearchMemo = &sync.Map{}
-	}
-	record = newCallRecord(callID, traceID, selected, call.Origin, cacheMode, cacheVersion)
+	defer func() { finishRuntime(ObserverError(err)) }()
+	record = newCallRecord(invocation, selected, call.Origin)
 	if err := executionContextError(ctx, config.Now()); err != nil {
 		record.StopReason = stopReasonFor(err)
 		return record, err
 	}
-	if cacheMode != cachekey.ModeOff && cache == nil {
+	if invocation.Cache.Mode != cachekey.ModeOff && invocation.Cache.Store == nil {
 		return record, errors.New("runtime cache is required when cache mode is active")
 	}
 	startedAt := config.Now()
 	record.startTiming(ctx, startedAt)
-	var work *plannedWork
-	progress := newProgressEmitter(ctx, baseCall, config, &record, startedAt)
+	plan := recoveryPlan{executor: executor, baseCall: call, invocation: invocation, policy: config.Policy}
+	stages := recoveryStages(config.Policy)
+	var work plannedWork
+	progress := newProgressEmitter(ctx, call, config, &record, startedAt)
 	emit := func(eventType string, attempt int, terminal bool) {
 		progress.emit(ProgressSnapshot{
-			Type: eventType, Stage: work.stage, Branch: work.branch, ConnectionID: work.connection.ID,
+			Type: eventType, Stage: work.stage.name, Branch: work.stage.branch, ConnectionID: work.binding.Connection.ID,
 			ReasoningEffort: work.call.ReasoningEffort, Attempt: attempt, Terminal: terminal,
 		})
 	}
 	defer func() {
 		record.finishDiagnostics(config, startedAt, err)
-		if work != nil {
-			record.Diagnostics.Stage = work.stage
+		if work.stage.name != "" {
+			record.Diagnostics.Stage = work.stage.name
 			emit("run.terminal", work.lastAttempt, true)
 		}
 	}()
 
-	work, err = preparePlannedWork(ctx, executor, connection, credential, baseCall, "original", stageOriginalGenerate, nil, nil)
+	work, err = plan.prepare(ctx, stages[0], generationBranch{}, 1)
 	if err != nil {
 		return record, err
 	}
-	work.generationTarget = work.target
-	record.GenerationTarget = work.generationTarget
-	if cacheMode != cachekey.ModeOff {
-		if err := record.prepareBranchCache(work); err != nil {
-			return record, err
-		}
+	branch := work.generation()
+	if err := record.beginBranch(work); err != nil {
+		return record, err
 	}
 	// A cache hit has the same start event and correlation IDs as a provider run.
 	emit("run.started", 0, false)
-	if cacheMode != cachekey.ModeOff {
-		if served, err := record.lookupPlannedCache(ctx, cache, work, baseCall); served || err != nil {
-			return record, err
-		}
+	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call); served || err != nil {
+		return record, err
 	}
-	// A generation cache hit is authoritative and must remain replayable even
-	// when a formerly used repair connection was removed. On a miss/refresh, admit
-	// every enabled leaf before the first provider dispatch.
+	// A generation cache hit is authoritative even if its historical producer
+	// is retired. Validate enabled leaves before the first dispatch on a miss.
 	if err := validateRecoveryTargets(config.Policy); err != nil {
 		record.StopReason = "configuration_error"
 		return record, err
 	}
 
 	providerAccumulator := accounting.NewProviderAccumulator()
-	attempt := 0
-	for {
-		emit("run.progress", attempt, false)
+	stageIndex := 0
+	for attempt := 1; ; attempt++ {
+		emit("run.progress", attempt-1, false)
 		if err := executionContextError(ctx, config.Now()); err != nil {
-			record.StopReason = stopReasonFor(err)
 			return record, err
 		}
-		if attempt >= config.Policy.MaxAttempts {
-			record.StopReason = "attempts_exhausted"
-			return record, exhaustedRecoveryError(record.StopReason)
-		}
-		attempt++
 		started := config.Now().UTC()
-		prepared := work.prepared
-		prepared.StreamProgress = progress.streamCallback(func() {
+		result, failure, observation := progress.dispatch(ctx, executor, work.prepared, work.call, work.target, attempt, func() {
 			emit("run.progress", attempt, false)
 		})
-		result, failure, observation := dispatchAttempt(ctx, executor, prepared, work.call, work.target, attempt)
-		record.AssistantText = result.AssistantText
-		progress.activeStream = nil
 		finished := config.Now().UTC()
-		if result.Search != nil {
-			record.Search = result.Search
-		}
-		failure = record.accountAttempt(&providerAccumulator, work.connection, &result, failure)
+		failure = record.accountAttempt(&providerAccumulator, work.binding.Connection, &result, failure)
 		previousOutput := encodeRepairOutput(result.Output)
 		if failure == nil {
-			failure, _ = admitProviderResult(observation.context, work.connection, work.call, result)
-			if failure != nil && previousOutput != "" {
-				captureParseFailureResponse(&record, previousOutput)
+			if work.stage.repair && result.Search == nil {
+				result.Search = branch.search
+			}
+			failure, _ = admitProviderResult(observation.attemptContext, work.binding.Connection, work.target, work.call, result)
+			if failure != nil {
+				record.captureParseFailureResponse(previousOutput)
 			}
 		}
-		if failure != nil {
-			captureProviderParseFailure(&record, failure, &previousOutput)
+		if raw := providerParseOutput(failure); raw != "" {
+			previousOutput = raw
+			record.captureParseFailureResponse(raw)
 		}
-		observation.finishProvider(result.ProviderDispatched, failure)
-		classification := retry.Classify(failure, config.Policy)
-		semanticParse := failure != nil && classification.Category == retry.CategoryParse
-		nextSemantic := semanticParse && nextPlannedStage(config.Policy, *work) != ""
-		transportRetry := !semanticParse && classification.Retryable
-		if nextSemantic || transportRetry {
+		failure, classification := record.finalizeAttempt(ctx, config, observation, result, failure)
+		semanticParse := classification.Category == retry.CategoryParse && !inferenceUnconfirmed(failure)
+		hasNext := stageIndex+1 < len(stages)
+		if semanticParse && hasNext {
 			classification.Retryable = true
 		}
-		inputAttempts := make([]int, 0, len(work.history))
-		for _, entry := range work.history {
-			inputAttempts = append(inputAttempts, entry.Attempt)
-		}
-		attemptRecord := AttemptRecord{
-			Number: attempt, Target: work.target,
-			Repair: work.call.Repair != nil, Stage: work.stage, Branch: work.branch,
-			TriggerAttempt: triggerAttempt(work.history), InputAttempts: inputAttempts, TransportRetryOf: work.lastAttempt,
-			ReasoningEffort: work.call.ReasoningEffort,
-		}
+		attemptRecord := work.attemptRecord(attempt, branch.history)
 		attemptRecord.setOutcome(result, classification, started, finished, max(0, config.Now().Sub(started)))
 		record.Attempts = append(record.Attempts, attemptRecord)
 		work.lastAttempt = attempt
 		emit("run.progress", attempt, false)
-		observation.finishAttempt(failure)
+		observation.finishAttempt(ObserverError(failure))
+
 		if failure == nil {
-			result = record.acceptProviderResult(result, attempt, work.target)
+			record.acceptProviderResult(result, attempt, work.target)
 			completedBy := "generation"
-			if work.call.Repair != nil {
+			if work.stage.repair {
 				completedBy = "repair"
 			}
-			record.writeCachedResult(ctx, cache, call.Observer, result, work.generationHash, work.generationTarget, completedBy)
+			record.writeCachedResult(ctx, invocation.Cache.Store, call.Observer, result, branch.target, completedBy)
 			return record, nil
 		}
-		if executionErr := executionContextError(ctx, config.Now()); executionErr != nil {
-			record.StopReason = stopReasonFor(executionErr)
-			return record, executionContextFailure(failure, executionErr)
+		// Completed parse or empty responses can carry useful generation evidence.
+		if !work.stage.repair && (semanticParse || classification.Category == retry.CategoryEmpty) &&
+			result.Search != nil && ValidateSearchResult(result.Search) == nil {
+			branch.search = result.Search
 		}
-		if semanticParse {
-			// A semantic transition is another provider operation and must never
-			// consume an attempt after the one global budget is exhausted. Keep
-			// the real validation error as the cause; StopReason carries the
-			// machine-readable budget decision.
-			if attempt >= config.Policy.MaxAttempts {
-				record.StopReason = "attempts_exhausted"
-				return record, failure
-			}
-			entry := RepairHistoryEntry{Stage: work.stage, Attempt: attempt, Output: previousOutput, ValidationError: boundedError(failure)}
-			history := append(append([]RepairHistoryEntry(nil), work.history...), entry)
-			next, nextErr := prepareNextPlannedWork(ctx, executor, connection, credential, baseCall, *work, history, config.Policy, attempt)
-			if nextErr != nil {
-				record.StopReason = "configuration_error"
-				return record, nextErr
-			}
-			if next == nil {
-				record.StopReason = "recovery_exhausted"
-				return record, failure
-			}
-			work = next
-			if work.branch != record.Branch {
-				work.generationTarget = work.target
-				record.Branch = work.branch
-				record.GenerationTarget = work.generationTarget
-				if cacheMode != cachekey.ModeOff {
-					if err := record.prepareBranchCache(work); err != nil {
-						return record, err
-					}
-					if served, err := record.lookupPlannedCache(ctx, cache, work, baseCall); served || err != nil {
-						return record, err
-					}
-				}
-			}
-			continue
-		}
-		if !transportRetry {
-			record.StopReason = stopReasonFor(failure)
+
+		if !semanticParse && !classification.Retryable {
 			return record, failure
 		}
-		if attempt >= config.Policy.MaxAttempts {
+		if attempt == config.Policy.MaxAttempts {
 			record.StopReason = "attempts_exhausted"
 			return record, failure
 		}
-		if waitErr := record.waitBeforeRetry(ctx, work.call, classification, config); waitErr != nil {
-			record.StopReason = stopReasonFor(waitErr)
-			return record, waitErr
+		if !semanticParse {
+			if err := record.waitBeforeRetry(ctx, work.call, classification, config); err != nil {
+				return record, err
+			}
+			continue
+		}
+		if !hasNext {
+			record.StopReason = "recovery_exhausted"
+			return record, failure
+		}
+		if err := executionContextError(ctx, config.Now()); err != nil {
+			return record, executionContextFailure(failure, err)
+		}
+		branch.history = append(branch.history, RepairHistoryEntry{
+			Stage: work.stage.name, Attempt: attempt, Output: previousOutput, ValidationError: boundedError(failure),
+		})
+		next, err := plan.prepare(ctx, stages[stageIndex+1], branch, attempt+1)
+		if err != nil {
+			record.StopReason = "configuration_error"
+			return record, err
+		}
+		stageIndex++
+		work = next
+		if !work.stage.repair {
+			branch = work.generation()
+			if err := record.beginBranch(work); err != nil {
+				return record, err
+			}
+			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call); served || err != nil {
+				return record, err
+			}
 		}
 	}
 }
 
-func prepareNextPlannedWork(ctx context.Context, executor Executor, selectedConnection Connection, credential Credential, baseCall Call, current plannedWork, history []RepairHistoryEntry, policy retry.Policy, attempt int) (*plannedWork, error) {
-	next := nextPlannedStage(policy, current)
-	if next == "" {
-		return nil, nil
+func (work plannedWork) generation() generationBranch {
+	return generationBranch{binding: work.binding, call: work.call, target: work.target}
+}
+
+func (work plannedWork) attemptRecord(number int, history []RepairHistoryEntry) AttemptRecord {
+	inputAttempts := make([]int, 0, len(history))
+	for _, entry := range history {
+		inputAttempts = append(inputAttempts, entry.Attempt)
 	}
-	if next == stageRerunGenerate {
-		target := policy.Rerun.Target
-		call := baseCall
-		call.Repair = nil
-		call.WebSearch = baseCall.WebSearch
-		return preparePlannedWork(ctx, executor, selectedConnection, credential, call, "rerun", next, &target, nil)
+	return AttemptRecord{
+		Number: number, Target: work.target, Repair: work.stage.repair, Stage: work.stage.name, Branch: work.stage.branch,
+		TriggerAttempt: triggerAttempt(history), InputAttempts: inputAttempts, TransportRetryOf: work.lastAttempt,
+		ReasoningEffort: work.call.ReasoningEffort,
 	}
-	var target retry.RecoveryTarget
-	if current.branch == "original" {
-		if next == stageOriginalRepairInitial {
-			target = policy.JSONRepair.Initial
-		} else {
-			target = *policy.JSONRepair.Escalation
+}
+
+func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branch generationBranch, attempt int) (plannedWork, error) {
+	call, binding := plan.baseCall, plan.invocation.Binding
+	call.Repair = nil
+	if stage.repair {
+		if stage.target.Source == "generation" {
+			call, binding = branch.call, branch.binding
 		}
-	} else {
-		if next == stageRerunRepairInitial {
-			target = policy.Rerun.JSONRepair.Initial
-		} else {
-			target = *policy.Rerun.JSONRepair.Escalation
-		}
-	}
-	call := baseCall
-	call.WebSearch = false
-	if target.Source == "generation" {
-		call = current.generationCall
 		call.WebSearch = false
-		selectedConnection = current.generationBinding.Connection
-		credential = current.generationBinding.Credential
-	}
-	if baseCall.WebSearch {
-		call.WebSearchTool = nil
-		if len(call.Tools) == 0 && call.ToolChoice.Mode == "required" {
-			call.ToolChoice = ToolChoice{}
+		if plan.baseCall.WebSearch {
+			call.WebSearchTool = nil
+			if len(call.Tools) == 0 && call.ToolChoice.Mode == "required" {
+				call.ToolChoice = ToolChoice{}
+			}
+		}
+		call.Repair = &RepairRequest{
+			Attempt: attempt, MaxAttempts: plan.policy.MaxAttempts, Stage: stage.name, Branch: stage.branch,
+			TargetSchema: append(json.RawMessage(nil), plan.baseCall.Schema...),
+			History:      append([]RepairHistoryEntry(nil), branch.history...),
 		}
 	}
-	call.Repair = &RepairRequest{Attempt: attempt + 1, MaxAttempts: policy.MaxAttempts, Stage: next, Branch: current.branch, TargetSchema: append(json.RawMessage(nil), baseCall.Schema...), History: append([]RepairHistoryEntry(nil), history...)}
-	nextWork, err := preparePlannedWork(ctx, executor, selectedConnection, credential, call, current.branch, next, &target, call.Repair)
-	if err != nil {
-		return nil, err
+	if target := stage.target; target != nil && target.Source == "model" {
+		if target.ConnectionID != "" {
+			var ok bool
+			binding, ok = plan.invocation.Connections[target.ConnectionID]
+			if !ok {
+				return plannedWork{}, errors.New("runtime recovery upstream is not configured")
+			}
+		}
+		call.ProviderOptions = cloneMap(target.ProviderOptions)
+		if call.OptionProtocol == "" || target.ReasoningEffort != "" {
+			call.ReasoningEffort = target.ReasoningEffort
+		}
+		if target.ModelID != "" {
+			call.ModelID = target.ModelID
+		}
 	}
-	nextWork.generationHash = current.generationHash
-	nextWork.generationTarget = current.generationTarget
-	nextWork.generationCall = current.generationCall
-	nextWork.generationBinding = current.generationBinding
-	return nextWork, nil
+	prepared, err := prepareOperation(ctx, plan.executor, binding, call)
+	if err != nil {
+		return plannedWork{}, err
+	}
+	return plannedWork{stage: stage, call: call, binding: binding, prepared: prepared, target: targetFromPrepared(binding.Connection, prepared)}, nil
 }
 
-func preparePlannedWork(ctx context.Context, executor Executor, connection Connection, credential Credential, baseCall Call, branch, stage string, target *retry.RecoveryTarget, repair *RepairRequest) (*plannedWork, error) {
-	call := baseCall
-	call.Repair = repair
-	if target != nil {
-		if target.Source == "model" {
-			if target.ConnectionID != "" {
-				binding, ok := baseCall.Connections[target.ConnectionID]
-				if !ok {
-					return nil, errors.New("runtime recovery upstream is not configured")
-				}
-				connection = binding.Connection
-				credential = binding.Credential
-			}
-			call.ProviderOptions = cloneMap(target.ProviderOptions)
-			if call.OptionProtocol == "" || target.ReasoningEffort != "" {
-				call.ReasoningEffort = target.ReasoningEffort
-			}
-			if target.ModelID != "" {
-				call.ModelID = target.ModelID
-			}
-		}
+func recoveryStages(policy retry.Policy) []recoveryStage {
+	stages := []recoveryStage{{name: stageOriginalGenerate, branch: "original"}}
+	stages = appendRepairStages(stages, "original", stageOriginalRepairInitial, stageOriginalRepairEscalate, policy.JSONRepair)
+	if policy.Rerun != nil {
+		stages = append(stages, recoveryStage{name: stageRerunGenerate, branch: "rerun", target: &policy.Rerun.Target})
+		stages = appendRepairStages(stages, "rerun", stageRerunRepairInitial, stageRerunRepairEscalate, policy.Rerun.JSONRepair)
 	}
-	prepared, err := executor.Prepare(ctx, connection, credential, call)
-	if err != nil {
-		return nil, err
-	}
-	prepared = withCacheDomain(prepared, connection)
-	var history []RepairHistoryEntry
+	return stages
+}
+
+func appendRepairStages(stages []recoveryStage, branch, initial, escalation string, repair *retry.RepairPlan) []recoveryStage {
 	if repair != nil {
-		history = append([]RepairHistoryEntry(nil), repair.History...)
+		stages = append(stages, recoveryStage{name: initial, branch: branch, target: &repair.Initial, repair: true})
+		if repair.Escalation != nil {
+			stages = append(stages, recoveryStage{name: escalation, branch: branch, target: repair.Escalation, repair: true})
+		}
 	}
-	generationCall := call
-	generationCall.Repair = nil
-	return &plannedWork{call: call, connection: connection, credential: credential, generationBinding: ResolvedConnection{Connection: connection, Credential: credential}, generationCall: generationCall, target: targetFromPrepared(connection, prepared), prepared: prepared, branch: branch, stage: stage, history: history}, nil
+	return stages
 }
 
-// validateRecoveryTargets admits every model override before the first provider
-// dispatch. Every recovery target uses the one configured connection and its
-// credential; only the requested model and native options may change.
+// validateRecoveryTargets admits model overrides before the first dispatch.
+// A target can select another configured connection as well as model options.
 func validateRecoveryTargets(policy retry.Policy) error {
 	for path, target := range policy.Targets {
 		if err := target.Validate("recoveryPolicy."+path, path != "rerun.target"); err != nil {
@@ -324,44 +288,6 @@ func validateRecoveryTargets(policy retry.Policy) error {
 		}
 	}
 	return nil
-}
-
-func nextPlannedStage(policy retry.Policy, current plannedWork) string {
-	if current.branch == "original" {
-		switch current.stage {
-		case stageOriginalGenerate:
-			if policy.JSONRepair != nil {
-				return stageOriginalRepairInitial
-			}
-			if policy.Rerun != nil {
-				return stageRerunGenerate
-			}
-		case stageOriginalRepairInitial:
-			if policy.JSONRepair != nil && policy.JSONRepair.Escalation != nil {
-				return stageOriginalRepairEscalate
-			}
-			if policy.Rerun != nil {
-				return stageRerunGenerate
-			}
-		case stageOriginalRepairEscalate:
-			if policy.Rerun != nil {
-				return stageRerunGenerate
-			}
-		}
-		return ""
-	}
-	if policy.Rerun == nil || policy.Rerun.JSONRepair == nil {
-		return ""
-	}
-	switch current.stage {
-	case stageRerunGenerate:
-		return stageRerunRepairInitial
-	case stageRerunRepairInitial:
-		if policy.Rerun.JSONRepair.Escalation != nil {
-			return stageRerunRepairEscalate
-		}
-	}
-	return ""
 }
 
 func triggerAttempt(history []RepairHistoryEntry) int {
@@ -383,18 +309,11 @@ func encodeRepairOutput(output any) string {
 }
 
 func boundedError(err error) string {
-	if err == nil {
-		return ""
-	}
 	value := strings.ToValidUTF8(err.Error(), "")
 	if len(value) > 8<<10 {
 		value = value[:8<<10]
 	}
 	return value
-}
-
-func exhaustedRecoveryError(reason string) error {
-	return &retry.ProviderError{Err: errors.New("recovery attempt budget exhausted: " + reason), Code: "RECOVERY_ATTEMPTS_EXHAUSTED", Category: retry.CategoryOther}
 }
 
 func stopReasonFor(err error) string {
@@ -419,79 +338,20 @@ func stopReasonFor(err error) string {
 	}
 }
 
-func (record *CallRecord) prepareBranchCache(work *plannedWork) error {
+func (record *CallRecord) beginBranch(work plannedWork) error {
+	record.Branch, record.GenerationTarget = work.stage.branch, work.target
+	if record.Cache.Mode == cachekey.ModeOff {
+		return nil
+	}
 	hash, err := cachekey.Hash(work.prepared.Operation, record.Cache.Version)
 	if err != nil {
 		return err
 	}
-	work.generationHash = hash
 	record.Cache.OperationHash = hash
-	if work.branch == "original" {
+	if record.Branch == "original" {
 		record.Cache.OriginalOperationHash = hash
 	} else {
 		record.Cache.RerunOperationHash = hash
-	}
-	return nil
-}
-
-func (record *CallRecord) lookupPlannedCache(ctx context.Context, cache Cache, work *plannedWork, call Call) (bool, error) {
-	if record.Cache.Mode == cachekey.ModeCache {
-		cached, found, err := cache.Get(ctx, work.generationHash, record.Cache.Version)
-		if err != nil {
-			return false, err
-		}
-		if found {
-			if err := admitPlannedCachedResult(ctx, work.connection, work.generationTarget, cached, call); err != nil {
-				return false, NewCacheIntegrityError()
-			}
-			record.serveCached(cached)
-			record.rememberBranchCache(work.branch, work.generationTarget)
-			record.StopReason = "succeeded"
-			return true, nil
-		}
-		record.Cache.Status = "miss"
-	} else {
-		record.Cache.Status = "refresh"
-	}
-	record.rememberBranchCache(work.branch, work.generationTarget)
-	return false, nil
-}
-
-func admitPlannedCachedResult(ctx context.Context, connection Connection, generationTarget ExecutionTarget, cached CachedResult, call Call) error {
-	if cached.GenerationTarget == (ExecutionTarget{}) && cached.CompletedBy == "" {
-		// Historical v2 projections stored only the producer. Match that snapshot
-		// against the requested generation target before replaying it.
-		if err := validateCacheProducer(cached.Producer, generationTarget); err != nil {
-			return err
-		}
-	} else {
-		if err := validateCacheProducer(cached.GenerationTarget, generationTarget); err != nil {
-			return err
-		}
-		switch cached.CompletedBy {
-		case "generation":
-			if err := validateCacheProducer(cached.Producer, cached.GenerationTarget); err != nil {
-				return err
-			}
-		case "repair":
-			if err := validateTargetSnapshot(cached.GenerationTarget); err != nil {
-				return err
-			}
-			if err := validateTargetSnapshot(cached.Producer); err != nil {
-				return err
-			}
-		default:
-			return NewCacheIntegrityError()
-		}
-	}
-	return admitResult(cached.ProviderResult, call.CallType, func(value any) error {
-		return validateStructuredValue(ctx, call.Observer, connection, false, call.ValidateStructured, value)
-	})
-}
-
-func validateTargetSnapshot(target ExecutionTarget) error {
-	if strings.TrimSpace(target.ConnectionID) == "" || strings.TrimSpace(target.Provider) == "" || strings.TrimSpace(target.Protocol) == "" || strings.TrimSpace(target.Endpoint) == "" || strings.TrimSpace(target.ModelID) == "" {
-		return NewCacheIntegrityError()
 	}
 	return nil
 }

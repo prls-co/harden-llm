@@ -195,7 +195,11 @@ func TestWebSearchCacheLifecycle(t *testing.T) {
 			p := runtime.Connection{ID: "p", Provider: "cpa", APIInferenceType: "responses", BaseURL: server.URL, SupportsWebSearch: native}
 			cache := &searchMemoryCache{values: map[string]runtime.CachedResult{}}
 			run := func(search bool, mode cachekey.Mode) runtime.CallRecord {
-				r, err := runtime.Execute(context.Background(), router, p, runtime.Credential{APIKey: "fixture-key"}, runtime.Call{ModelID: "fixture", CallType: "text", Messages: providerMessages("", "query"), WebSearch: search}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, cache, mode, cachekey.DefaultVersion, "call", "trace")
+				r, err := runtime.Execute(context.Background(), router, runtime.Call{ModelID: "fixture", CallType: "text", Messages: providerMessages("", "query"), WebSearch: search}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, runtime.Invocation{
+					Binding: runtime.ResolvedConnection{Connection: p, Credential: runtime.Credential{APIKey: "fixture-key"}},
+					Cache:   runtime.CacheOptions{Store: cache, Mode: mode, Version: cachekey.DefaultVersion},
+					CallID:  "call", TraceID: "trace",
+				})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -238,7 +242,11 @@ func TestJinaFailureIsNotAnLLMInvocation(t *testing.T) {
 	defer s.Close()
 	router := newTLSTestRouter(t, s, &recordingSearcher{})
 	p := runtime.Connection{ID: "p", Provider: "cpa", APIInferenceType: "responses", BaseURL: s.URL}
-	r, err := runtime.Execute(context.Background(), router, p, runtime.Credential{APIKey: "fixture-key"}, runtime.Call{ModelID: "fixture", CallType: "text", Messages: providerMessages("", "query"), WebSearch: true}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, nil, cachekey.ModeOff, cachekey.DefaultVersion, "call", "trace")
+	r, err := runtime.Execute(context.Background(), router, runtime.Call{ModelID: "fixture", CallType: "text", Messages: providerMessages("", "query"), WebSearch: true}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, runtime.Invocation{
+		Binding: runtime.ResolvedConnection{Connection: p, Credential: runtime.Credential{APIKey: "fixture-key"}},
+		Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: cachekey.DefaultVersion},
+		CallID:  "call", TraceID: "trace",
+	})
 	if err == nil || len(r.Attempts) != 1 || r.Attempts[0].ProviderUsed {
 		t.Fatalf("pre-provider failure: %#v %v", r, err)
 	}

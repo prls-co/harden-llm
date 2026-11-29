@@ -109,7 +109,7 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 		var tool struct {
 			Type string `json:"type"`
 		}
-		if !request.WebSearch || json.Unmarshal(request.WebSearchTool, &tool) != nil || !coreruntime.WebSearchToolTypes[tool.Type] {
+		if !request.WebSearch || json.Unmarshal(request.WebSearchTool, &tool) != nil || !IsWebSearchToolType(tool.Type) {
 			return Result{}, errors.New("hardenllm: invalid web search tool")
 		}
 	}
@@ -124,7 +124,9 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 	if client.observer != nil {
 		var finish func(coreruntime.CallSummary, error)
 		ctx, finish = client.observer.StartCall(ctx, coreruntime.CallObservation{ConnectionID: connection.ID, Provider: connection.Provider, ModelID: request.ModelID, CallType: string(request.CallType)})
-		defer func() { finish(coreruntime.Summarize(record, started, time.Now(), err), err) }()
+		defer func() {
+			finish(coreruntime.Summarize(record, started, time.Now(), err), coreruntime.ObserverError(err))
+		}()
 	}
 	cacheMode, err := cachekey.ResolveMode(string(request.CacheMode))
 	if err != nil {
@@ -150,8 +152,7 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 		return Result{}, err
 	}
 	call := coreruntime.Call{
-		Connections: bindings,
-		ModelID:     request.ModelID, Messages: cloneMessages(request.Messages), CallType: string(request.CallType),
+		ModelID: request.ModelID, Messages: cloneMessages(request.Messages), CallType: string(request.CallType),
 		Schema: append([]byte(nil), request.Schema...), Tools: cloneTools(request.Tools),
 		ToolChoice: request.ToolChoice, ReasoningEffort: string(request.ReasoningEffort),
 		WebSearch: request.WebSearch, WebSearchTool: append(json.RawMessage(nil), request.WebSearchTool...),
@@ -220,21 +221,11 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 	if err != nil {
 		return Result{}, fmt.Errorf("hardenllm: generate trace ID: %w", err)
 	}
-	runtimeConnection := runtimeConnection(connection)
-	runtimeCredential := coreruntime.Credential{APIKey: connection.APIKey, Headers: cloneStringMap(connection.Headers)}
-	record, err = coreruntime.Execute(
-		ctx,
-		client.executor,
-		runtimeConnection,
-		runtimeCredential,
-		call,
-		retry.Config{Policy: request.RecoveryPolicy},
-		runtimeCache,
-		cacheMode,
-		request.CacheVersion,
-		callID,
-		traceID,
-	)
+	record, err = coreruntime.Execute(ctx, client.executor, call, retry.Config{Policy: request.RecoveryPolicy}, coreruntime.Invocation{
+		Binding: bindings[connection.ID], Connections: bindings,
+		Cache:  coreruntime.CacheOptions{Store: runtimeCache, Mode: cacheMode, Version: request.CacheVersion},
+		CallID: callID, TraceID: traceID,
+	})
 	if client.observeRecord != nil {
 		client.observeRecord(record)
 	}

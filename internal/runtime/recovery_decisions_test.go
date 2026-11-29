@@ -35,12 +35,14 @@ func decisionPlan() retry.Policy {
 	return retry.Policy{MaxAttempts: 6, RetryOn: []retry.Category{}, JSONRepair: &retry.RepairPlan{Initial: a, Escalation: &b}, Rerun: &retry.RerunPlan{Target: c, JSONRepair: &retry.RepairPlan{Initial: d, Escalation: &e}}}
 }
 func decisionCall() Call {
-	return Call{CallType: "structured", ModelID: "generation", Messages: []Message{{Role: "user", Content: json.RawMessage(`"return JSON"`)}}, Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`), ValidateStructured: func(value any) error {
-		if object, ok := value.(map[string]any); !ok || object["ok"] != true {
-			return errors.New("ok must be true")
-		}
-		return nil
-	}}
+	return Call{CallType: "structured", ModelID: "generation", Messages: []Message{{Role: "user", Content: json.RawMessage(`"return JSON"`)}}, Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`), ValidateStructured: validateOKTrue}
+}
+
+func validateOKTrue(value any) error {
+	if object, ok := value.(map[string]any); !ok || object["ok"] != true {
+		return errors.New("ok must be true")
+	}
+	return nil
 }
 
 func TestRecoveryDecisionWitnesses(t *testing.T) {
@@ -50,10 +52,14 @@ func TestRecoveryDecisionWitnesses(t *testing.T) {
 		t.Run(fmt.Sprintf("success at %s", stages[success-1]), func(t *testing.T) {
 			executor := &orderedPlanExecutor{succeedAt: success}
 			waits := 0
-			result, err := Execute(context.Background(), executor, planConnection(), Credential{APIKey: "synthetic"}, decisionCall(), retry.Config{Policy: decisionPlan(), Wait: func(context.Context, time.Duration) error { waits++; return nil }}, nil, cachekey.ModeOff, "v1", "call", "trace")
-			got := attemptStages(result.Attempts)
-			if err != nil || !reflect.DeepEqual(got, stages[:success]) || len(executor.prepared) != success || len(executor.dispatches) != success || waits != 0 || result.StopReason != "succeeded" || result.ResultSource.AttemptNumber != success {
-				t.Fatalf("unexpected early exit: stages=%v prepares=%d calls=%d waits=%d result=%#v err=%v", got, len(executor.prepared), len(executor.dispatches), waits, result, err)
+			result, err := Execute(context.Background(), executor, decisionCall(), retry.Config{Policy: decisionPlan(), Wait: func(context.Context, time.Duration) error { waits++; return nil }}, Invocation{
+				Binding: ResolvedConnection{Connection: planConnection(), Credential: Credential{APIKey: "synthetic"}},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "call", TraceID: "trace",
+			})
+			assertRecoveryPath(t, result, executor, waits, stages[:success])
+			if err != nil || result.StopReason != "succeeded" || result.ResultSource.AttemptNumber != success {
+				t.Fatalf("unexpected early exit: result=%#v err=%v", result, err)
 			}
 		})
 	}
@@ -85,12 +91,24 @@ func TestRecoveryDecisionWitnesses(t *testing.T) {
 			}
 			executor := &orderedPlanExecutor{}
 			waits := 0
-			result, err := Execute(context.Background(), executor, planConnection(), Credential{}, decisionCall(), retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { waits++; return nil }}, nil, cachekey.ModeOff, "v1", "call", "trace")
-			got := attemptStages(result.Attempts)
-			if err == nil || !reflect.DeepEqual(got, tc.want) || len(executor.prepared) != len(tc.want) || len(executor.dispatches) != len(tc.want) || waits != 0 || result.Output != nil {
-				t.Fatalf("disabled branch differs: stages=%v want=%v err=%v", got, tc.want, err)
+			result, err := Execute(context.Background(), executor, decisionCall(), retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { waits++; return nil }}, Invocation{
+				Binding: ResolvedConnection{Connection: planConnection()},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "call", TraceID: "trace",
+			})
+			assertRecoveryPath(t, result, executor, waits, tc.want)
+			if err == nil || result.Output != nil {
+				t.Fatalf("disabled branch unexpectedly succeeded: result=%#v err=%v", result, err)
 			}
 		})
+	}
+}
+
+func assertRecoveryPath(t *testing.T, result CallRecord, executor *orderedPlanExecutor, waits int, want []string) {
+	t.Helper()
+	got := attemptStages(result.Attempts)
+	if !reflect.DeepEqual(got, want) || len(executor.prepared) != len(want) || len(executor.dispatches) != len(want) || waits != 0 {
+		t.Fatalf("stages=%v want=%v preparations=%d dispatches=%d waits=%d", got, want, len(executor.prepared), len(executor.dispatches), waits)
 	}
 }
 
@@ -118,7 +136,12 @@ func TestRecoveryDeadlineIndependence(t *testing.T) {
 						return nil
 					},
 				}
-				result, err := Execute(ctx, executor, planConnection(), Credential{}, call, config, nil, cachekey.ModeOff, "v1", "call", "trace")
+				readProgress := captureProgress(&call)
+				result, err := Execute(ctx, executor, call, config, Invocation{
+					Binding: ResolvedConnection{Connection: planConnection()},
+					Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+					CallID:  "call", TraceID: "trace",
+				})
 				if delta < 0 {
 					if err != nil || !reflect.DeepEqual(waits, []time.Duration{planned}) || len(executor.dispatched) != 2 || executor.prepares != 1 || len(result.Attempts) != 2 {
 						t.Fatalf("fitting retry changed: waits=%v prepares=%d calls=%d attempts=%d err=%v", waits, executor.prepares, len(executor.dispatched), len(result.Attempts), err)
@@ -127,6 +150,20 @@ func TestRecoveryDeadlineIndependence(t *testing.T) {
 					first := result.Attempts[0]
 					if first.Delay != planned || first.WaitDiagnostics == nil || *first.WaitDiagnostics != want || result.Diagnostics.TotalActualWait != actual {
 						t.Fatalf("wait diagnostics=%#v delay=%v total=%v", first.WaitDiagnostics, first.Delay, result.Diagnostics.TotalActualWait)
+					}
+					snapshots := readProgress()
+					var afterWait []AttemptRecord
+					for _, event := range snapshots {
+						if len(event.Attempts) > 0 && event.Attempts[0].WaitDiagnostics != nil {
+							afterWait = append(afterWait, event.Attempts[0])
+						}
+					}
+					if len(afterWait) < 2 {
+						t.Fatal("expected multiple progress snapshots after retry wait")
+					}
+					afterWait[0].WaitDiagnostics.Planned = 0
+					if *afterWait[1].WaitDiagnostics != want || *result.Attempts[0].WaitDiagnostics != want {
+						t.Fatal("retained progress wait diagnostics share mutable state")
 					}
 				} else {
 					if !errors.Is(err, context.DeadlineExceeded) || len(waits) != 0 || len(executor.dispatched) != 1 || executor.prepares != 1 || len(result.Attempts) != 1 || result.StopReason != "deadline_exceeded" {

@@ -1,25 +1,38 @@
 package runtime
 
 import (
+	"context"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/prls-co/harden-llm/internal/cachekey"
+	"github.com/prls-co/harden-llm/internal/retry"
 )
+
+func nativeSearchFixture(sources ...SearchSource) *SearchResult {
+	return &SearchResult{Mode: "native", CostStatus: "unavailable", Sources: append([]SearchSource{}, sources...)}
+}
+
+func assertSearchValidity(t *testing.T, result *SearchResult, wantValid bool) {
+	t.Helper()
+	if err := ValidateSearchResult(result); (err == nil) != wantValid {
+		t.Fatalf("valid=%t, error=%v", wantValid, err)
+	}
+}
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-224
 func TestRecoveryIntegritySearchAdmission(t *testing.T) {
 	t.Parallel()
 	valid := func() *SearchResult {
-		return &SearchResult{
-			Mode: "native", Sources: []SearchSource{{URL: "https://example.test/source", Title: "Source"}},
-			CitationTextSHA256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", Citations: []SearchCitation{{URL: "https://example.test/source", Title: "Source", StartIndex: 0, EndIndex: 4}}, CostStatus: "unavailable",
-		}
+		result := nativeSearchFixture(SearchSource{URL: "https://example.test/source", Title: "Source"})
+		result.CitationTextSHA256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+		result.Citations = []SearchCitation{{URL: "https://example.test/source", Title: "Source", StartIndex: 0, EndIndex: 4}}
+		return result
 	}
-	if err := ValidateSearchResult(nil); err != nil {
-		t.Fatalf("nil search result rejected: %v", err)
-	}
-	if err := ValidateSearchResult(valid()); err != nil {
-		t.Fatalf("valid search result rejected: %v", err)
-	}
+	assertSearchValidity(t, nil, true)
+	assertSearchValidity(t, valid(), true)
 	for _, test := range []struct {
 		name   string
 		mutate func(*SearchResult)
@@ -37,9 +50,7 @@ func TestRecoveryIntegritySearchAdmission(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			result := valid()
 			test.mutate(result)
-			if err := ValidateSearchResult(result); err == nil {
-				t.Fatal("invalid search result was accepted")
-			}
+			assertSearchValidity(t, result, false)
 		})
 	}
 	if !ValidSearchURL("https://example.test/path?q=1") || !ValidSearchURL("http://example.test/path") {
@@ -55,11 +66,12 @@ func TestRecoveryIntegritySearchAdmission(t *testing.T) {
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-534
 func TestSearchProvenanceValidation(t *testing.T) {
 	valid := func() *SearchResult {
-		return &SearchResult{Mode: "native", CostStatus: "unavailable", Sources: []SearchSource{{URL: "https://example.test/a", Title: "A"}}, Calls: []SearchCall{{Status: "completed", Action: &SearchAction{Type: "search", Query: "q"}, Sources: []SearchSource{{URL: "https://example.test/a", Title: "A"}}}}}
+		source := SearchSource{URL: "https://example.test/a", Title: "A"}
+		result := nativeSearchFixture(source)
+		result.Calls = []SearchCall{{Status: "completed", Action: &SearchAction{Type: "search", Query: "q"}, Sources: []SearchSource{source}}}
+		return result
 	}
-	if err := ValidateSearchResult(valid()); err != nil {
-		t.Fatal(err)
-	}
+	assertSearchValidity(t, valid(), true)
 	cases := []struct {
 		name string
 		edit func(*SearchResult)
@@ -85,8 +97,78 @@ func TestSearchProvenanceValidation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := valid()
 			tc.edit(s)
-			if err := ValidateSearchResult(s); err == nil {
-				t.Fatal("invalid provenance accepted")
+			assertSearchValidity(t, s, false)
+		})
+	}
+}
+
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-244 TEST-534
+func TestRecoverySearchEvidenceStaysOnItsGenerationBranch(t *testing.T) {
+	t.Parallel()
+	parseFailure := &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "invalid JSON"}
+	for _, tc := range []struct {
+		name                                      string
+		rerun, invalid, schemaFailure, emptyFirst bool
+	}{
+		{name: "original evidence follows its repair"},
+		{name: "schema rejection keeps valid search evidence", schemaFailure: true},
+		{name: "completed empty generation keeps evidence for its later repair", emptyFirst: true},
+		{name: "fresh rerun does not inherit original evidence", rerun: true},
+		{name: "repair drops rejected search evidence", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call, policy := decisionCall(), decisionPlan()
+			call.WebSearch = true
+			if tc.rerun {
+				policy.JSONRepair = nil
+			}
+			search := nativeSearchFixture(SearchSource{URL: "https://example.test/original", Title: "Original"})
+			search.Executed = true
+			first := scriptedAttempt{result: ProviderResult{Search: search, ProviderDispatched: true}, err: parseFailure}
+			if tc.invalid {
+				search.Sources = nil
+			}
+			if tc.schemaFailure {
+				first.err = nil
+				first.result.Output = map[string]any{"ok": false}
+			}
+			steps := []scriptedAttempt{first, {result: ProviderResult{
+				ProviderDispatched: true, Output: map[string]any{"ok": true},
+			}}}
+			if tc.emptyFirst {
+				policy.RetryOn = []retry.Category{retry.CategoryEmpty}
+				steps = append([]scriptedAttempt{{
+					result: ProviderResult{Search: search, ProviderDispatched: true},
+					err:    &retry.ProviderError{Category: retry.CategoryEmpty},
+				}}, steps...)
+				steps[1].result.Search = nil
+			}
+			cache := &singleEntryCache{}
+			executor := newScriptedExecutor(t, "v1", steps...)
+			config := retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}
+			invocation := Invocation{
+				Binding: ResolvedConnection{Connection: planConnection()},
+				Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache},
+			}
+			fresh, err := Execute(t.Context(), executor, call, config, invocation)
+			want := search
+			if tc.invalid || tc.rerun {
+				want = nil
+			}
+			if err != nil || executor.executes != len(steps) || cache.writes != 1 ||
+				!reflect.DeepEqual(fresh.Search, want) || !reflect.DeepEqual(cache.record.Search, want) {
+				t.Fatalf("search=%+v cached=%+v dispatches=%d writes=%d error=%v", fresh.Search, cache.record.Search, executor.executes, cache.writes, err)
+			}
+
+			cache.found = true
+			var replaySteps []scriptedAttempt
+			if tc.rerun {
+				replaySteps = steps[:1]
+			}
+			replayer := newScriptedExecutor(t, "v1", replaySteps...)
+			replay, err := Execute(t.Context(), replayer, call, config, invocation)
+			if err != nil || !replay.Cache.Served || !reflect.DeepEqual(replay.Search, want) || replayer.executes != len(replaySteps) {
+				t.Fatalf("replay search=%+v cache=%+v dispatches=%d err=%v", replay.Search, replay.Cache, replayer.executes, err)
 			}
 		})
 	}

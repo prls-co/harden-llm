@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/prls-co/harden-llm/internal/runtime"
 )
 
 // Metadata indices are integers, not coercible strings or truncated floats.
@@ -48,7 +50,7 @@ func (e *searchEvidence) anthropicCitations(content []any) {
 		for _, rawCitation := range e.array(part["citations"]) {
 			citation := objectValue(rawCitation)
 			if citation["type"] != "web_search_result_location" {
-				e.warn("unsupported_citation_type")
+				e.warn(runtime.SearchWarningUnsupportedCitationType)
 				continue
 			}
 			url, title := stringValue(citation["url"]), stringValue(citation["title"])
@@ -56,7 +58,7 @@ func (e *searchEvidence) anthropicCitations(content []any) {
 				continue
 			}
 			if joined.String() != e.text {
-				e.warn("citation_text_unavailable")
+				e.warn(runtime.SearchWarningCitationTextUnavailable)
 				continue
 			}
 			// cited_text quotes the source; the citation supports this answer block.
@@ -85,41 +87,41 @@ func (e *searchEvidence) geminiCitations(candidate map[string]any, selected bool
 		start, startOK := searchIndex(segment["startIndex"], true)
 		end, endOK := searchIndex(segment["endIndex"], false)
 		if !partOK || !startOK || !endOK || end <= start || partIndex >= len(parts) {
-			e.warn("invalid_citation")
+			e.warn(runtime.SearchWarningInvalidCitation)
 			continue
 		}
 		if !selected || partIndex != selectedPart {
-			e.warn("citation_text_unavailable")
+			e.warn(runtime.SearchWarningCitationTextUnavailable)
 			continue
 		}
 		text := stringValue(objectValue(parts[partIndex])["text"])
 		if text != e.text {
-			e.warn("citation_text_unavailable")
+			e.warn(runtime.SearchWarningCitationTextUnavailable)
 			continue
 		}
 		if end > len(text) || !utf8.ValidString(text[:start]) || !utf8.ValidString(text[start:end]) {
-			e.warn("invalid_citation")
+			e.warn(runtime.SearchWarningInvalidCitation)
 			continue
 		}
 		if rawText, present := segment["text"]; present {
 			if actual, ok := rawText.(string); !ok || actual != text[start:end] {
-				e.warn("invalid_citation")
+				e.warn(runtime.SearchWarningInvalidCitation)
 				continue
 			}
 		}
 		indices := e.array(support["groundingChunkIndices"])
 		if len(indices) == 0 {
-			e.warn("invalid_citation")
+			e.warn(runtime.SearchWarningInvalidCitation)
 		}
 		for _, rawIndex := range indices {
 			index, ok := searchIndex(rawIndex, false)
 			if !ok || index >= len(chunks) {
-				e.warn("invalid_citation")
+				e.warn(runtime.SearchWarningInvalidCitation)
 				continue
 			}
 			web, webOK := objectValue(chunks[index])["web"].(map[string]any)
 			if !webOK {
-				e.warn("unsupported_source_type")
+				e.warn(runtime.SearchWarningUnsupportedSourceType)
 				continue
 			}
 			e.addCitation(stringValue(web["uri"]), stringValue(web["title"]), utf8.RuneCountInString(text[:start]), utf8.RuneCountInString(text[:end]))

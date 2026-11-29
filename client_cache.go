@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/prls-co/harden-llm/internal/cachekey"
 	coreruntime "github.com/prls-co/harden-llm/internal/runtime"
 )
 
@@ -30,8 +31,8 @@ func (adapter *cacheAdapter) Get(ctx context.Context, operationHash, cacheVersio
 	if err != nil || !found {
 		return coreruntime.CachedResult{}, found, err
 	}
-	if record.OperationHash != operationHash || record.CacheVersion != cacheVersion {
-		return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+	if record.OperationHash != operationHash || record.CacheVersion == "" || cachekey.NormalizeVersion(record.CacheVersion) != cachekey.NormalizeVersion(cacheVersion) {
+		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	// Custom executors own their operation keys and may still address a v3 record.
 	// That format cannot distinguish a function call from ordinary JSON.
@@ -39,25 +40,25 @@ func (adapter *cacheAdapter) Get(ctx context.Context, operationHash, cacheVersio
 		return coreruntime.CachedResult{}, false, nil
 	}
 	if record.SchemaVersion != cacheRecordSchemaVersion {
-		return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	var projection cachedProviderProjection
 	decoder := json.NewDecoder(bytes.NewReader(record.ProviderResult))
 	decoder.UseNumber()
 	if err := decoder.Decode(&projection); err != nil {
-		return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	if projection.Assistant != nil {
 		if projection.Output != nil {
-			return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+			return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 		}
 		projection.Output = *projection.Assistant
 	}
 	if projection.Output == nil {
-		return coreruntime.CachedResult{}, false, coreruntime.NewCacheIntegrityError()
+		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	return projection.CachedResult, true, nil
 }
@@ -78,7 +79,7 @@ func (adapter *cacheAdapter) Set(ctx context.Context, operationHash, cacheVersio
 		return fmt.Errorf("hardenllm: encode cached provider result: %w", err)
 	}
 	record := CacheRecord{
-		SchemaVersion: cacheRecordSchemaVersion, CacheVersion: cacheVersion, OperationHash: operationHash,
+		SchemaVersion: cacheRecordSchemaVersion, CacheVersion: cachekey.NormalizeVersion(cacheVersion), OperationHash: operationHash,
 		ProviderResult: providerJSON,
 		CreatedAt:      time.Now().UTC(),
 	}

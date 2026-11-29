@@ -8,6 +8,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/prls-co/harden-llm/internal/accounting"
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -63,7 +64,7 @@ func (executor *planExecutor) Execute(_ context.Context, operation PreparedOpera
 }
 
 func planLedger() Ledger {
-	return Ledger{Usage: completeUsageWithoutTest(1, 0, 0, 1, 0), Cost: accounting.UnavailableCost()}
+	return fixtureLedger(1, 1, accounting.UnavailableCost())
 }
 
 func planConnection() Connection {
@@ -109,13 +110,7 @@ func TestExplicitRecoveryPlanRunsBothBranchesWithFlatHistory(t *testing.T) {
 			},
 		},
 	}
-	call := Call{CallType: "structured", ModelID: "original-model", Messages: []Message{{Role: "user", Content: json.RawMessage(`"return JSON"`)}}, Schema: json.RawMessage(`{"type":"object"}`), ValidateStructured: func(value any) error {
-		object, ok := value.(map[string]any)
-		if !ok || object["ok"] != true {
-			return errors.New("ok must be true")
-		}
-		return nil
-	}, ReasoningEffort: "high", WebSearch: true, ProviderOptions: map[string]any{"callerOption": "original"}}
+	call := Call{CallType: "structured", ModelID: "original-model", Messages: []Message{{Role: "user", Content: json.RawMessage(`"return JSON"`)}}, Schema: json.RawMessage(`{"type":"object"}`), ValidateStructured: validateOKTrue, ReasoningEffort: "high", WebSearch: true, ProviderOptions: map[string]any{"callerOption": "original"}}
 	call.WebSearchTool = json.RawMessage(`{"type":"web_search","search_context_size":"low"}`)
 	call.ToolChoice = ToolChoice{Mode: "required"}
 	policy.JSONRepair.Initial.ProviderOptions = map[string]any{"callerOption": "repair-l"}
@@ -123,7 +118,11 @@ func TestExplicitRecoveryPlanRunsBothBranchesWithFlatHistory(t *testing.T) {
 	policy.Rerun.Target.ProviderOptions = map[string]any{"callerOption": "rerun"}
 	policy.Rerun.JSONRepair.Initial.ProviderOptions = map[string]any{"callerOption": "rerun-l"}
 	policy.Rerun.JSONRepair.Escalation.ProviderOptions = map[string]any{"callerOption": "rerun-h"}
-	record, err := Execute(context.Background(), executor, planConnection(), Credential{APIKey: "fixture"}, call, retry.Config{Policy: policy}, nil, cachekey.ModeOff, "v1", "call", "trace")
+	record, err := Execute(context.Background(), executor, call, retry.Config{Policy: policy}, Invocation{
+		Binding: ResolvedConnection{Connection: planConnection(), Credential: Credential{APIKey: "fixture"}},
+		Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+		CallID:  "call", TraceID: "trace",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,19 +140,27 @@ func TestExplicitRecoveryPlanRunsBothBranchesWithFlatHistory(t *testing.T) {
 	if executor.prepared[3].history != nil {
 		t.Fatalf("rerun generation leaked history: %#v", executor.prepared[3].history)
 	}
-	wantModels := []string{"original-model", "repair-low", "repair-high", "rerun", "rerun-low", "rerun-high"}
-	wantReasoning := []string{"high", "low", "high", "low", "low", "high"}
-	wantSearch := []bool{true, false, false, true, false, false}
-	wantOptions := []string{"original", "repair-l", "repair-h", "rerun", "rerun-l", "rerun-h"}
+	wantSettings := []struct {
+		model, reasoning, option string
+		search                   bool
+	}{
+		{"original-model", "high", "original", true},
+		{"repair-low", "low", "repair-l", false},
+		{"repair-high", "high", "repair-h", false},
+		{"rerun", "low", "rerun", true},
+		{"rerun-low", "low", "rerun-l", false},
+		{"rerun-high", "high", "rerun-h", false},
+	}
 	for index, prepared := range executor.prepared {
-		if wantSearch[index] {
+		want := wantSettings[index]
+		if want.search {
 			if !reflect.DeepEqual(prepared.webSearchTool, call.WebSearchTool) || prepared.toolChoice != call.ToolChoice {
 				t.Fatalf("generation search settings lost: %#v", prepared)
 			}
 		} else if len(prepared.webSearchTool) != 0 || prepared.toolChoice.Mode != "" {
 			t.Fatalf("repair retained search settings: %#v", prepared)
 		}
-		if prepared.connection != "primary" || prepared.model != wantModels[index] || prepared.reasoning != wantReasoning[index] || prepared.webSearch != wantSearch[index] || prepared.providerOption["callerOption"] != wantOptions[index] {
+		if prepared.connection != "primary" || prepared.model != want.model || prepared.reasoning != want.reasoning || prepared.webSearch != want.search || prepared.providerOption["callerOption"] != want.option {
 			t.Fatalf("target settings at %d = %#v", index, prepared)
 		}
 	}
@@ -172,16 +179,21 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 	call := decisionCall()
 	rerunConnection := planConnection()
 	rerunConnection.ID = "secondary"
-	call.Connections = map[string]ResolvedConnection{rerunConnection.ID: {Connection: rerunConnection}}
+	connections := map[string]ResolvedConnection{rerunConnection.ID: {Connection: rerunConnection}}
 	policy := decisionPlan()
 	policy.JSONRepair = nil
 	policy.MaxAttempts = 3
 	policy.Rerun.Target.ConnectionID = rerunConnection.ID
 	policy.Rerun.Target.ReasoningEffort = "high"
 	config := retry.Config{Policy: policy}
-	cache := &progressContractCache{}
+	cache := &singleEntryCache{}
 	producer := &orderedPlanExecutor{succeedAt: 3}
-	fresh, err := Execute(ctx, producer, planConnection(), Credential{}, call, config, cache, cachekey.ModeCache, "v1", "fresh", "trace")
+	fresh, err := Execute(ctx, producer, call, config, Invocation{
+		Binding:     ResolvedConnection{Connection: planConnection()},
+		Cache:       CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+		Connections: connections,
+		CallID:      "fresh", TraceID: "trace",
+	})
 	if err != nil || !fresh.Cache.Written || len(producer.dispatches) != 3 {
 		t.Fatalf("rerun repair did not write: cache=%+v dispatches=%d err=%v", fresh.Cache, len(producer.dispatches), err)
 	}
@@ -195,7 +207,12 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 	replayExecutor := &orderedPlanExecutor{}
 	var last ProgressSnapshot
 	call.Progress = func(snapshot ProgressSnapshot) { last = snapshot }
-	replay, err := Execute(ctx, replayExecutor, planConnection(), Credential{}, call, config, cache, cachekey.ModeCache, "v1", "replay", "trace")
+	replay, err := Execute(ctx, replayExecutor, call, config, Invocation{
+		Binding:     ResolvedConnection{Connection: planConnection()},
+		Cache:       CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+		Connections: connections,
+		CallID:      "replay", TraceID: "trace",
+	})
 	if err != nil || !replay.Cache.Served || replay.Cache.Written || len(replayExecutor.dispatches) != 1 ||
 		!reflect.DeepEqual(attemptStages(replay.Attempts), []string{"original.generate"}) {
 		t.Fatalf("rerun cache hit: cache=%+v stages=%v dispatches=%d err=%v", replay.Cache, attemptStages(replay.Attempts), len(replayExecutor.dispatches), err)
@@ -260,7 +277,12 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 			tc.edit(&fixture.record)
 			last = ProgressSnapshot{}
 			executor := &orderedPlanExecutor{}
-			got, err := Execute(ctx, executor, planConnection(), Credential{}, call, config, &fixture, cachekey.ModeCache, "v1", "replay", "trace")
+			got, err := Execute(ctx, executor, call, config, Invocation{
+				Binding:     ResolvedConnection{Connection: planConnection()},
+				Cache:       CacheOptions{Store: &fixture, Mode: cachekey.ModeCache, Version: "v1"},
+				Connections: connections,
+				CallID:      "replay", TraceID: "trace",
+			})
 			if len(executor.dispatches) != 1 || fixture.writes != cache.writes || got.Cache.Written {
 				t.Fatalf("replay dispatches=%d cache writes=%d", len(executor.dispatches), fixture.writes-cache.writes)
 			}
@@ -297,20 +319,36 @@ func TestExplicitRecoveryPlanDoesNotPreparePastGlobalAttemptBudget(t *testing.T)
 	}
 	call := Call{
 		CallType: "structured", ModelID: "original-model", Messages: []Message{{Role: "user", Content: json.RawMessage(`"return JSON"`)}}, Schema: json.RawMessage(`{"type":"object"}`),
-		ValidateStructured: func(value any) error {
-			if object, ok := value.(map[string]any); ok && object["ok"] == true {
-				return nil
-			}
-			return errors.New("ok must be true")
-		},
+		ValidateStructured: validateOKTrue,
 	}
-	record, err := Execute(context.Background(), executor, planConnection(), Credential{}, call, retry.Config{Policy: policy}, nil, cachekey.ModeOff, "v1", "call", "trace")
+	record, err := Execute(context.Background(), executor, call, retry.Config{Policy: policy}, Invocation{
+		Binding: ResolvedConnection{Connection: planConnection()},
+		Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+		CallID:  "call", TraceID: "trace",
+	})
 	if err == nil || len(record.Attempts) != 1 || len(executor.prepared) != 1 {
 		t.Fatalf("budget allowed another stage: err=%v attempts=%d prepared=%d", err, len(record.Attempts), len(executor.prepared))
 	}
 	if record.StopReason != "attempts_exhausted" || record.Attempts[0].Stage != stageOriginalGenerate {
 		t.Fatalf("budget diagnostics = %#v attempts=%#v", record.Diagnostics, record.Attempts)
 	}
+
+	t.Run("transport retry cannot wait or dispatch past the same budget", func(t *testing.T) {
+		failure := &retry.ProviderError{Status: 503}
+		executor := newScriptedExecutor(t, "v1", scriptedAttempt{
+			result: ProviderResult{ProviderDispatched: true}, err: failure,
+		})
+		policy.RetryOn = []retry.Category{retry.CategoryServer}
+		waits := 0
+		config := retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { waits++; return nil }}
+		result, err := Execute(t.Context(), executor, call, config, Invocation{
+			Binding: ResolvedConnection{Connection: planConnection()},
+		})
+		if !errors.Is(err, failure) || result.StopReason != "attempts_exhausted" || result.Cache.Mode != cachekey.ModeOff ||
+			executor.prepares != 1 || executor.executes != 1 || len(result.Attempts) != 1 || waits != 0 {
+			t.Fatalf("transport budget result=%#v prepares=%d dispatches=%d waits=%d error=%v", result, executor.prepares, executor.executes, waits, err)
+		}
+	})
 }
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-008
@@ -324,7 +362,11 @@ func TestOrdinaryOptionsSurviveModelRecovery(t *testing.T) {
 	}}
 	policy := retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{}, JSONRepair: &retry.RepairPlan{Initial: retry.RecoveryTarget{Source: "model", ModelID: "second", ProviderOptions: map[string]any{"max_output_tokens": 512}}, Escalation: &retry.RecoveryTarget{Source: "model", ModelID: "third"}}}
 	executor := &planExecutor{sequence: map[string]any{stageOriginalGenerate: "bad", stageOriginalRepairInitial: "bad", stageOriginalRepairEscalate: "ok"}}
-	record, err := Execute(context.Background(), executor, planConnection(), Credential{APIKey: "fixture"}, call, retry.Config{Policy: policy}, nil, cachekey.ModeOff, "v1", "id", "trace")
+	record, err := Execute(context.Background(), executor, call, retry.Config{Policy: policy}, Invocation{
+		Binding: ResolvedConnection{Connection: planConnection(), Credential: Credential{APIKey: "fixture"}},
+		Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+		CallID:  "id", TraceID: "trace",
+	})
 	if err != nil || len(record.Attempts) != 3 || len(executor.prepared) != 3 {
 		t.Fatalf("attempts %v error %v", record.Attempts, err)
 	}

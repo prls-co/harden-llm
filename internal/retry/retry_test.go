@@ -437,6 +437,10 @@ func (s *sequenceExecutor) Execute(ctx context.Context, _ runtime.PreparedOperat
 	return runtime.ProviderResult{Output: map[string]any{}}, s.work(ctx, s.calls)
 }
 func executeSequence(ctx context.Context, config Config, work func(context.Context, int) error) ([]runtime.AttemptRecord, error) {
-	record, err := runtime.Execute(ctx, &sequenceExecutor{work: work}, runtime.Connection{ID: "selected"}, runtime.Credential{}, runtime.Call{CallType: "structured", ModelID: "fixture-model", Schema: []byte(`{"type":"object"}`), ValidateStructured: func(any) error { return nil }}, config, nil, cachekey.ModeOff, "v1", "call", "trace")
+	record, err := runtime.Execute(ctx, &sequenceExecutor{work: work}, runtime.Call{CallType: "structured", ModelID: "fixture-model", Schema: []byte(`{"type":"object"}`), ValidateStructured: func(any) error { return nil }}, config, runtime.Invocation{
+		Binding: runtime.ResolvedConnection{Connection: runtime.Connection{ID: "selected"}},
+		Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+		CallID:  "call", TraceID: "trace",
+	})
 	return record.Attempts, err
 }
