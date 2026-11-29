@@ -239,6 +239,23 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 	}
 	assertRerunTerminal(t, replay, "succeeded")
 
+	t.Run("canceled rerun cache hit", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		fixture := *cache
+		fixture.onHit = cancel
+		executor := &orderedPlanExecutor{}
+		got, err := Execute(ctx, executor, call, config, Invocation{
+			Binding: ResolvedConnection{Connection: planConnection()}, Connections: connections,
+			Cache: CacheOptions{Store: &fixture, Mode: cachekey.ModeCache, Version: "v1"},
+		})
+		if !errors.Is(err, context.Canceled) || got.Output != nil || got.Cache.Served || fixture.writes != cache.writes ||
+			len(executor.dispatches) != 1 || got.Accounting.Provider != replay.Accounting.Provider {
+			t.Fatalf("canceled hit: error=%v cache=%+v dispatches=%d accounting=%+v", err, got.Cache, len(executor.dispatches), got.Accounting)
+		}
+		assertRerunTerminal(t, got, "canceled")
+	})
+
 	for _, tc := range []struct {
 		name   string
 		edit   func(*CachedResult)

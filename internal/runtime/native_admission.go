@@ -10,7 +10,7 @@ import (
 )
 
 func validateNativeAnswer(result ProviderResult, target ExecutionTarget, structured bool) error {
-	if len(result.NativeResponse) == 0 {
+	if result.NativeResponse == nil {
 		return nil
 	}
 	if nativeAnswerMatches(result, target.Protocol, structured) &&
@@ -21,6 +21,11 @@ func validateNativeAnswer(result ProviderResult, target ExecutionTarget, structu
 		Err:  errors.New("native response conflicts with the accepted answer"),
 		Code: "NATIVE_OUTPUT_INVALID", Category: retry.CategoryOther,
 	}
+}
+
+// HasOneChatChoice checks the cardinality required when retaining a native Chat envelope.
+func HasOneChatChoice(response map[string]any) bool {
+	return len(arrayValue(response["choices"])) == 1
 }
 
 func nativeAnswerMatches(result ProviderResult, protocol string, structured bool) bool {
@@ -45,8 +50,8 @@ func nativeAnswerMatches(result ProviderResult, protocol string, structured bool
 		response = map[string]any{"output": response["output"]}
 	case "chat-completions", "openai.chat.completions", "openai-compatible.chat.completions":
 		protocol = "openai.chat.completions"
-		if response["choices"] == nil {
-			return true
+		if !HasOneChatChoice(response) {
+			return false
 		}
 	default:
 		return true

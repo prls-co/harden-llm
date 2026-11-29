@@ -98,7 +98,7 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 		if err != nil {
 			return record, err
 		}
-		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call); served || err != nil {
+		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call, config.Now); served || err != nil {
 			return record, err
 		}
 	}

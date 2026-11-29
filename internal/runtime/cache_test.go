@@ -7,6 +7,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
 	"github.com/prls-co/harden-llm/internal/retry"
@@ -89,6 +90,75 @@ func TestCacheLookupObservationAndRepairedReplayAcrossPolicies(t *testing.T) {
 				errors.Is(observer.failures[0], ErrCacheIntegrity) != errors.Is(tc.want, ErrCacheIntegrity) ||
 				record.Cache.Served || record.Output != nil {
 				t.Fatalf("unsafe failed lookup: observation=%v record=%#v", observer.failures, record)
+			}
+		})
+	}
+}
+
+func TestRecoveryIntegrityCacheAdmissionPublicationDeadline(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, callType   string
+		cancelDuringRead bool
+		readErr          error
+		validationOffset time.Duration
+		invalid          bool
+		wantErr          error
+	}{
+		{name: "text read canceled", callType: "text", cancelDuringRead: true, wantErr: context.Canceled},
+		{name: "read error with cancellation", callType: "text", cancelDuringRead: true, readErr: errors.New("cache unavailable"), wantErr: context.Canceled},
+		{name: "structured read canceled", callType: "structured", cancelDuringRead: true, wantErr: context.Canceled},
+		{name: "valid before deadline", callType: "structured", validationOffset: -time.Nanosecond},
+		{name: "valid at deadline", callType: "structured", wantErr: context.DeadlineExceeded},
+		{name: "valid after deadline", callType: "structured", validationOffset: time.Nanosecond, wantErr: context.DeadlineExceeded},
+		{name: "invalid after deadline", callType: "structured", validationOffset: time.Nanosecond, invalid: true, wantErr: context.DeadlineExceeded},
+		{name: "invalid before deadline", callType: "structured", validationOffset: -time.Nanosecond, invalid: true, wantErr: ErrCacheIntegrity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			deadline := now.Add(time.Hour)
+			ctx, cancel := context.WithDeadline(t.Context(), deadline)
+			defer cancel()
+			config := retry.Config{Policy: retry.DefaultPolicy(), Now: func() time.Time { return now }}
+			call := Call{ModelID: "fixture", CallType: tc.callType}
+			var output any = "answer"
+			if tc.callType == "structured" {
+				call = decisionCall()
+				output = map[string]any{"ok": true}
+			}
+			cache := &singleEntryCache{}
+			invocation := Invocation{Binding: ResolvedConnection{Connection: planConnection()}, Cache: CacheOptions{Store: cache, Mode: cachekey.ModeCache}}
+			producer := newScriptedExecutor(t, "v1", scriptedAttempt{result: progressResult(output, StreamDiagnostics{}, 1)})
+			if _, err := Execute(ctx, producer, call, config, invocation); err != nil {
+				t.Fatal(err)
+			}
+			cache.found = true
+			cache.readErr = tc.readErr
+			if tc.cancelDuringRead {
+				cache.onHit = cancel
+			}
+			call.ValidateStructured = func(value any) error {
+				if tc.cancelDuringRead {
+					t.Fatal("validated after the cache read was canceled")
+				}
+				now = deadline.Add(tc.validationOffset)
+				if tc.invalid {
+					return errors.New("invalid fixture")
+				}
+				return validateOKTrue(value)
+			}
+			observer := &cacheLookupObserver{}
+			call.Observer = observer
+			result, err := Execute(ctx, newScriptedExecutor(t, "v1"), call, config, invocation)
+			if !errors.Is(err, tc.wantErr) || cache.writes != 1 || len(result.Attempts) != 0 {
+				t.Fatalf("error=%v writes=%d attempts=%v", err, cache.writes, result.Attempts)
+			}
+			if tc.wantErr == nil {
+				if !reflect.DeepEqual(result.Output, output) || !result.Cache.Served || !reflect.DeepEqual(observer.outcomes, []string{"hit"}) {
+					t.Fatalf("lost valid hit: %+v", result)
+				}
+			} else if result.Output != nil || result.Cache.Served || !reflect.DeepEqual(observer.outcomes, []string{"unknown"}) || !errors.Is(observer.failures[0], tc.wantErr) {
+				t.Fatalf("failed replay published a result or reported the wrong outcome: cache=%+v observer=%v/%v", result.Cache, observer.outcomes, observer.failures)
 			}
 		})
 	}

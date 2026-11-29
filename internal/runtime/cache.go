@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
 )
@@ -68,7 +69,7 @@ func (record *CallRecord) writeCachedResult(ctx context.Context, cache Cache, ob
 
 // lookupCache runs after the active generation hash is known. Repair attempts
 // leave that identity untouched, so both execution paths replay the same data.
-func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connection Connection, target ExecutionTarget, call Call) (bool, error) {
+func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connection Connection, target ExecutionTarget, call Call, now func() time.Time) (bool, error) {
 	switch record.Cache.Mode {
 	case cachekey.ModeOff:
 		return false, nil
@@ -77,18 +78,25 @@ func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connecti
 	default:
 		cacheContext, finish := startCache(ctx, call.Observer, "lookup")
 		cached, found, err := cache.Get(cacheContext, record.Cache.OperationHash, record.Cache.Version)
+		if stopped := executionContextError(ctx, now()); stopped != nil {
+			err = stopped
+		}
+		if err == nil && found {
+			if validateCacheProvenance(cached, target, call.CallType) != nil ||
+				admitObservedResult(cacheContext, connection, cached.Producer, call, cached.ProviderResult, false) != nil {
+				err = ErrCacheIntegrity
+			}
+			if stopped := executionContextError(ctx, now()); stopped != nil {
+				err = stopped
+			}
+		}
 		if err != nil {
 			finish("unknown", err)
 			return false, err
 		}
 		if found {
-			if validateCacheProvenance(cached, target, call.CallType) != nil ||
-				admitObservedResult(cacheContext, connection, cached.Producer, call, cached.ProviderResult, false) != nil {
-				finish("unknown", ErrCacheIntegrity)
-				return false, ErrCacheIntegrity
-			}
-			finish("hit", nil)
 			record.serveCached(cached)
+			finish("hit", nil)
 		} else {
 			finish("miss", nil)
 			record.Cache.Status = "miss"

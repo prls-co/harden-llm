@@ -61,6 +61,7 @@ func fixtureLedger(input, output int64, cost Cost) Ledger {
 type singleEntryCache struct {
 	reads   int
 	readErr error
+	onHit   func()
 	onWrite func() error
 	writes  int
 	record  CachedResult
@@ -71,7 +72,11 @@ type singleEntryCache struct {
 
 func (cache *singleEntryCache) Get(_ context.Context, hash, version string) (CachedResult, bool, error) {
 	cache.reads++
-	return cache.record, cache.found && hash == cache.hash && version == cache.version, cache.readErr
+	found := cache.found && hash == cache.hash && version == cache.version
+	if found && cache.onHit != nil {
+		cache.onHit()
+	}
+	return cache.record, found, cache.readErr
 }
 
 func (cache *singleEntryCache) Set(_ context.Context, hash, version string, result CachedResult) error {

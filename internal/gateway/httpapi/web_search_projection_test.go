@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -281,30 +282,65 @@ func TestResponsesSearchProjection(t *testing.T) {
 		}
 	})
 	t.Run("cache replay", func(t *testing.T) {
-		clientOptions.Cache = &projectionCache{records: make(map[string]hardenllm.CacheRecord)}
-		client, err := stateful.NewClient(clientOptions)
+		// Written by main (52afa72) using the synthetic OpenAI search fixture above.
+		data, err := os.ReadFile("testdata/native-search-v7-cache.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legacy hardenllm.CacheRecord
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		cache := &countedContractCache{projectionCache: projectionCache{records: map[string]hardenllm.CacheRecord{legacy.OperationHash: legacy}}}
+		opts := contractClientOptions(upstream)
+		opts.Cache = cache
+		opts.Connections[0].Provider = "openai"
+		opts.Connections[0].SupportsWebSearch = true
+		// Keep the producer endpoint in the operation hash and connect to this test's listener.
+		opts.Connections[0].BaseURL = "https://127.0.0.1:38515/v1"
+		opts.EndpointPolicy.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upstream.Listener.Addr().String())
+		}
+		client, err := stateful.NewClient(opts)
 		if err != nil {
 			t.Fatal(err)
 		}
 		handler.clientForKey = func(string) (*hardenllm.Client, error) { return client, nil }
 		before := dispatches.Load()
-		send := func() *httptest.ResponseRecorder {
-			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":["web_search_call.action.sources"],"harden":{"cache":"cache"}}`))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Authorization", "Bearer "+proxyTestToken)
-			w := httptest.NewRecorder()
-			handler.Handler().ServeHTTP(w, req)
-			return w
+		send := func(stream bool) *httptest.ResponseRecorder {
+			body := fmt.Sprintf(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":["web_search_call.action.sources"],"harden":{"cache":"cache"},"stream":%t}`, stream)
+			return postOrdinary(handler, "/v1/responses", body)
 		}
-		first, second := send(), send()
-		if first.Code != 200 || second.Code != 200 {
-			t.Fatalf("status first=%d second=%d body=%s", first.Code, second.Code, second.Body.String())
+		first, second := send(false), send(false)
+		if first.Code != 200 || second.Code != 200 || first.Body.String() != second.Body.String() || second.Header().Get("Cache-Status") != "harden-llm; hit" {
+			t.Fatalf("fresh HTTP %d %s, replay HTTP %d %s", first.Code, first.Body, second.Code, second.Body)
 		}
-		if second.Header().Get("Cache-Status") != "harden-llm; hit" || dispatches.Load() != before+1 {
-			t.Fatalf("cache was not served: header=%q dispatches=%d", second.Header().Get("Cache-Status"), dispatches.Load()-before)
+		var result map[string]any
+		if err := json.Unmarshal(first.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
 		}
-		if first.Body.String() != second.Body.String() {
-			t.Fatalf("cache changed the complete response: first=%s replay=%s", first.Body, second.Body)
+		answer := result["output"].([]any)[2].(map[string]any)["content"].([]any)[0].(map[string]any)
+		if result["output_text"] != "Alpha café 🚲 beta." || len(answer["annotations"].([]any)) != 2 {
+			t.Fatalf("unexpected final answer or citations: %s", first.Body)
+		}
+		stream := send(true)
+		var completed map[string]any
+		for _, line := range strings.Split(stream.Body.String(), "\n") {
+			if data, ok := strings.CutPrefix(line, "data: "); ok {
+				var event map[string]any
+				if err := json.Unmarshal([]byte(data), &event); err != nil {
+					t.Fatal(err)
+				}
+				if event["type"] == "response.completed" {
+					completed, _ = event["response"].(map[string]any)
+				}
+			}
+		}
+		if stream.Code != 200 || stream.Header().Get("Cache-Status") != "harden-llm; hit" || !reflect.DeepEqual(completed, result) {
+			t.Fatalf("streamed replay HTTP %d: %s", stream.Code, stream.Body)
+		}
+		if dispatches.Load() != before+1 || cache.writes != 1 || len(cache.records) != 2 || !reflect.DeepEqual(cache.records[legacy.OperationHash], legacy) {
+			t.Fatalf("expected one new record alongside the original: dispatches=%d writes=%d rows=%d", dispatches.Load()-before, cache.writes, len(cache.records))
 		}
 	})
 }

@@ -77,7 +77,7 @@ func normalizeDecodedResponse(prepared preparedRequest, response map[string]any,
 		output = text
 	}
 	if prepared.nativeResponse && prepared.searchMode != "jina" {
-		if prepared.protocol != "openai.responses" && len(arrayValue(response["choices"])) != 1 {
+		if prepared.protocol != "openai.responses" && !runtime.HasOneChatChoice(response) {
 			return partial, &retry.ProviderError{Err: errors.New("expected one completed choice"), Code: "OUTPUT_MALFORMED", Category: retry.CategoryOther}
 		}
 		partial.NativeResponse = acceptedNativeResponse(prepared, response, partial.Search, text)

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 4,
+  "cacheVersion": "operation-v2",
+  "operationHash": "2c9820f55c812fd90f799c08ac40d27b3e784016888edec211e4dc1e9443c06d",
+  "providerResult": {
+    "projectionCallId": "3bdf745f-1f3c-4a66-8043-d3b89ea69353",
+    "responseCreatedAt": 1795920251,
+    "nativeResponse": {
+      "output": [
+        {
+          "action": {
+            "query": "q one",
+            "type": "search"
+          },
+          "id": "ws_a1",
+          "status": "completed",
+          "type": "web_search_call"
+        },
+        {
+          "action": {
+            "type": "open_page",
+            "url": "https://example.org/b"
+          },
+          "id": "ws_b2",
+          "status": "completed",
+          "type": "web_search_call"
+        },
+        {
+          "content": [
+            {
+              "annotations": [
+                {
+                  "end_index": 10,
+                  "start_index": 6,
+                  "title": "A",
+                  "type": "url_citation",
+                  "url": "https://example.org/a"
+                },
+                {
+                  "end_index": 12,
+                  "start_index": 11,
+                  "title": "A",
+                  "type": "url_citation",
+                  "url": "https://example.org/a"
+                }
+              ],
+              "text": "Alpha café 🚲 beta.",
+              "type": "output_text"
+            }
+          ],
+          "type": "message"
+        }
+      ],
+      "output_text": "Searching...Alpha café 🚲 beta.",
+      "status": "completed"
+    },
+    "assistantText": "Alpha café 🚲 beta.",
+    "search": {
+      "mode": "native",
+      "executed": true,
+      "sources": [
+        {
+          "url": "https://example.org/a",
+          "title": "https://example.org/a"
+        },
+        {
+          "url": "https://example.org/b",
+          "title": "https://example.org/b"
+        }
+      ],
+      "citations": [
+        {
+          "url": "https://example.org/a",
+          "title": "A",
+          "startIndex": 6,
+          "endIndex": 10
+        },
+        {
+          "url": "https://example.org/a",
+          "title": "A",
+          "startIndex": 11,
+          "endIndex": 12
+        }
+      ],
+      "calls": [
+        {
+          "id": "ws_a1",
+          "status": "completed",
+          "action": {
+            "type": "search",
+            "query": "q one"
+          },
+          "sources": [
+            {
+              "url": "https://example.org/a",
+              "title": "https://example.org/a"
+            },
+            {
+              "url": "https://example.org/b",
+              "title": "https://example.org/b"
+            }
+          ]
+        },
+        {
+          "id": "ws_b2",
+          "status": "completed",
+          "action": {
+            "type": "open_page",
+            "url": "https://example.org/b"
+          }
+        }
+      ],
+      "citationTextSha256": "c989cb1c432e7e04b6feff0fc00b78ffbfda684327ae565fe212ad517fc55809",
+      "costStatus": "unavailable"
+    },
+    "output": "Alpha café 🚲 beta.",
+    "accounting": {
+      "usage": {
+        "inputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheCreationTokens": 0,
+        "outputTokens": 0,
+        "reasoningTokens": 0,
+        "status": "unavailable"
+      },
+      "cost": {
+        "knownSubtotalUsd": 0,
+        "status": "unavailable",
+        "source": "",
+        "knownObservations": 0,
+        "unknownObservations": 0
+      }
+    },
+    "stream": {
+      "headersMs": 2,
+      "receivedBytes": 785,
+      "outputBytes": 22,
+      "outputCodePoints": 18,
+      "terminalState": "not_streaming"
+    },
+    "producer": {
+      "connectionId": "cpa",
+      "provider": "openai",
+      "protocol": "openai.responses",
+      "endpoint": "https://127.0.0.1:38515/v1",
+      "modelId": "fixture"
+    },
+    "generationTarget": {
+      "connectionId": "cpa",
+      "provider": "openai",
+      "protocol": "openai.responses",
+      "endpoint": "https://127.0.0.1:38515/v1",
+      "modelId": "fixture"
+    },
+    "completedBy": "generation"
+  },
+  "createdAt": "2026-11-29T02:44:11.378640035Z"
+}

@@ -123,7 +123,8 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	if err := validateConnection(connection, call); err != nil {
 		return runtime.PreparedOperation{}, err
 	}
-	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeWebSearchEnabled(connection, call)) && len(call.WebSearchTool) > 0 {
+	nativeSearch := nativeWebSearchEnabled(connection, call)
+	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeSearch) && len(call.WebSearchTool) > 0 {
 		var tool map[string]json.RawMessage
 		if err := json.Unmarshal(call.WebSearchTool, &tool); err != nil {
 			return runtime.PreparedOperation{}, &retry.ValidationError{Field: "tools", Message: "invalid web search tool"}
@@ -160,7 +161,10 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	// The same upstream payload can serve translated, batch, or reference requests.
 	nativeResponse := call.OptionProtocol == connection.APIInferenceType && (path == "/responses" || path == "/chat/completions") && call.Repair == nil
 	version := responseProjectionVersion
-	if nativeResponse {
+	if nativeResponse && path == "/responses" && nativeSearch {
+		// Older native search records can retain an aggregate containing preliminary text.
+		version = "v8-native-search"
+	} else if nativeResponse {
 		version = "v7-native"
 	}
 	operation := cachekey.Operation{
@@ -181,7 +185,7 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	}
 	if searchRequested(call) {
 		request.searchMode = "jina"
-		if nativeWebSearchEnabled(connection, call) {
+		if nativeSearch {
 			request.searchMode = "native"
 		}
 	}

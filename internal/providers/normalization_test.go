@@ -28,6 +28,22 @@ type capturedProviderNormalization struct {
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-013
 
+func TestChatChoiceCardinality(t *testing.T) {
+	t.Parallel()
+	reply := []byte(`{"choices":[{"finish_reason":"stop","message":{"content":"first"}},{"finish_reason":"stop","message":{"content":"second"}}]}`)
+	prepared := preparedRequest{protocol: "openai-compatible.chat.completions", callType: "text", nativeResponse: true}
+	_, err := normalizeResponse(prepared, reply)
+	var providerErr *retry.ProviderError
+	if !errors.As(err, &providerErr) || providerErr.Code != "OUTPUT_MALFORMED" {
+		t.Fatalf("two native choices: %v", err)
+	}
+	prepared.nativeResponse = false
+	result, err := normalizeResponse(prepared, reply)
+	if err != nil || result.Output != "first" || result.NativeResponse != nil {
+		t.Fatalf("translated choices: %+v, %v", result, err)
+	}
+}
+
 func TestProviderNormalization(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

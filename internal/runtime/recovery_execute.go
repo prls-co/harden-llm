@@ -93,7 +93,7 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 	}
 	// A cache hit has the same start event and correlation IDs as a provider run.
 	emit("run.started", 0, false)
-	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call); served || err != nil {
+	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call, config.Now); served || err != nil {
 		return record, err
 	}
 	// A generation cache hit is authoritative even if its historical producer
@@ -193,7 +193,7 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 			if err := record.beginBranch(work); err != nil {
 				return record, err
 			}
-			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call); served || err != nil {
+			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call, config.Now); served || err != nil {
 				return record, err
 			}
 		}
