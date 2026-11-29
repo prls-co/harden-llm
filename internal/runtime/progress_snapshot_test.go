@@ -330,6 +330,7 @@ func progressResult(output any, stream StreamDiagnostics, inputTokens int64) Pro
 }
 
 type progressContractCache struct {
+	writes  int
 	record  CachedResult
 	found   bool
 	hash    string
@@ -341,6 +342,7 @@ func (cache *progressContractCache) Get(_ context.Context, hash, version string)
 }
 
 func (cache *progressContractCache) Set(_ context.Context, hash, version string, result CachedResult) error {
+	cache.writes++
 	cache.record, cache.hash, cache.version = result, hash, version
 	return nil
 }

@@ -211,7 +211,7 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 	if fresh.Accounting.Provider.Usage.InputTokens != 3 || replay.Accounting.Provider.Usage.InputTokens != 1 {
 		t.Fatalf("provider input tokens: fresh=%d replay=%d", fresh.Accounting.Provider.Usage.InputTokens, replay.Accounting.Provider.Usage.InputTokens)
 	}
-	assertRerunTerminal := func(record CallRecord, reason string) {
+	assertRerunTerminal := func(t *testing.T, record CallRecord, reason string) {
 		t.Helper()
 		if record.Diagnostics.Branch != "rerun" || record.Diagnostics.Stage != "rerun.generate" ||
 			last.Type != "run.terminal" || !last.Terminal || last.Branch != "rerun" || last.Stage != "rerun.generate" ||
@@ -220,16 +220,65 @@ func TestRecoveryBoundaryAccountingCacheReplaysRerunRepair(t *testing.T) {
 			t.Errorf("terminal diagnostics=%s/%s progress=%+v", record.Diagnostics.Branch, record.Diagnostics.Stage, last)
 		}
 	}
-	assertRerunTerminal(replay, "succeeded")
+	assertRerunTerminal(t, replay, "succeeded")
 
-	cache.record.CompletedBy = "invalid"
-	last = ProgressSnapshot{}
-	replayExecutor = &orderedPlanExecutor{}
-	rejected, err := Execute(ctx, replayExecutor, planConnection(), Credential{}, call, config, cache, cachekey.ModeCache, "v1", "rejected", "trace")
-	if !errors.Is(err, ErrCacheIntegrity) || rejected.Cache.Served || rejected.Cache.Written || len(replayExecutor.dispatches) != 1 {
-		t.Fatalf("invalid cache replay: cache=%+v dispatches=%d err=%v", rejected.Cache, len(replayExecutor.dispatches), err)
+	for _, tc := range []struct {
+		name   string
+		edit   func(*CachedResult)
+		accept bool
+	}{
+		{"connection aliases", func(c *CachedResult) {
+			c.GenerationTarget.ConnectionID = "former-generation-name"
+			c.Producer.ConnectionID = "retired-repair-name"
+		}, true},
+		{"legacy matching producer", func(c *CachedResult) {
+			c.Producer = c.GenerationTarget
+			c.GenerationTarget = ExecutionTarget{}
+			c.CompletedBy = ""
+		}, true},
+		{"legacy different producer", func(c *CachedResult) {
+			c.GenerationTarget = ExecutionTarget{}
+			c.CompletedBy = ""
+		}, false},
+		{"partial generation identity", func(c *CachedResult) {
+			c.Producer = c.GenerationTarget
+			c.GenerationTarget.ConnectionID = ""
+			c.GenerationTarget.ModelID = "other-model"
+		}, false},
+		{"repair missing generation identity", func(c *CachedResult) {
+			c.Producer = c.GenerationTarget
+			c.GenerationTarget = ExecutionTarget{}
+		}, false},
+		{"stored generation model", func(c *CachedResult) { c.GenerationTarget.ModelID = "other-model" }, false},
+		{"stored generation provider", func(c *CachedResult) { c.GenerationTarget.Provider = "other-provider" }, false},
+		{"stored generation protocol", func(c *CachedResult) { c.GenerationTarget.Protocol = "other-protocol" }, false},
+		{"stored generation endpoint", func(c *CachedResult) { c.GenerationTarget.Endpoint = "https://other.example" }, false},
+		{"invalid completion kind", func(c *CachedResult) { c.CompletedBy = "invalid" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := *cache
+			tc.edit(&fixture.record)
+			last = ProgressSnapshot{}
+			executor := &orderedPlanExecutor{}
+			got, err := Execute(ctx, executor, planConnection(), Credential{}, call, config, &fixture, cachekey.ModeCache, "v1", "replay", "trace")
+			if len(executor.dispatches) != 1 || fixture.writes != cache.writes || got.Cache.Written {
+				t.Fatalf("replay dispatches=%d cache writes=%d", len(executor.dispatches), fixture.writes-cache.writes)
+			}
+			if tc.accept {
+				if err != nil || !got.Cache.Served || !reflect.DeepEqual(got.Output, fresh.Output) ||
+					!reflect.DeepEqual(got.ResultSource.Producer, &fixture.record.Producer) {
+					t.Fatalf("accepted replay: served=%v producer=%+v error=%v", got.Cache.Served, got.ResultSource.Producer, err)
+				}
+				assertRerunTerminal(t, got, "succeeded")
+				return
+			}
+			if !errors.Is(err, ErrCacheIntegrity) || err.Error() != ErrCacheIntegrity.Error() ||
+				got.Cache.Served || got.Output != nil || got.ResultSource.Producer != nil {
+				t.Fatalf("invalid entry: served=%v output=%v producer=%+v error=%v", got.Cache.Served, got.Output, got.ResultSource.Producer, err)
+			}
+			assertRerunTerminal(t, got, "terminal_error")
+		})
 	}
-	assertRerunTerminal(rejected, "terminal_error")
 }
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-242 TEST-243
