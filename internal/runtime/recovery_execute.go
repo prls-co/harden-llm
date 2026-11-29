@@ -458,18 +458,18 @@ func (record *CallRecord) lookupPlannedCache(ctx context.Context, cache Cache, w
 }
 
 func admitPlannedCachedResult(ctx context.Context, connection Connection, generationTarget ExecutionTarget, cached CachedResult, call Call) error {
-	if cached.GenerationTarget.ConnectionID == "" {
-		// Historical v2 projections did not carry generation identity; retain
-		// their strict producer equality check until the projection is rewritten.
+	if cached.GenerationTarget == (ExecutionTarget{}) && cached.CompletedBy == "" {
+		// Historical v2 projections stored only the producer. Match that snapshot
+		// against the requested generation target before replaying it.
 		if err := validateCacheProducer(cached.Producer, generationTarget); err != nil {
 			return err
 		}
 	} else {
+		if err := validateCacheProducer(cached.GenerationTarget, generationTarget); err != nil {
+			return err
+		}
 		switch cached.CompletedBy {
 		case "generation":
-			if err := validateCacheProducer(cached.GenerationTarget, generationTarget); err != nil {
-				return err
-			}
 			if err := validateCacheProducer(cached.Producer, cached.GenerationTarget); err != nil {
 				return err
 			}

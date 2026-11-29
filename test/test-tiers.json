@@ -91,7 +91,7 @@
       "credentialKeys": [],
       "requiredFor": ["baseline", "fast", "release"],
       "benchmarkLanes": ["fast-candidates"],
-      "pathSelectors": ["scripts/run-test-tier.mjs", "scripts/test-resource-lifecycle.mjs", "scripts/test/run_test_tier_test.mjs", "scripts/test/fixtures/tier-runner-interruption.mjs", "scripts/test/test_resource_lifecycle_test.mjs", "scripts/measure-test-resources.mjs", "scripts/test/test_resource_measurement_test.mjs", "test/test-tiers.json", "scripts/test-coverage.mjs", "scripts/test/test_coverage_test.mjs", "plans/from_utility-llm/*test-spec.md", "plans/from_utility-llm/*frontend-spec.md"]
+      "pathSelectors": ["scripts/run-test-tier.mjs", "scripts/test-resource-lifecycle.mjs", "scripts/test/run_test_tier_test.mjs", "scripts/test/fixtures/tier-runner-interruption.mjs", "scripts/test/test_resource_lifecycle_test.mjs", "scripts/measure-test-resources.mjs", "scripts/test/test_resource_measurement_test.mjs", "test/test-tiers.json", "scripts/test-coverage.mjs", "scripts/test/test_coverage_test.mjs", "scripts/verify-test-tiers.mjs", "plans/from_utility-llm/*test-spec.md", "plans/from_utility-llm/*frontend-spec.md", "fixtures/interactions/**", "api/**", "internal/runtime/**", "internal/gateway/httpapi/**", "go.mod", "go.sum", "Makefile", ".github/workflows/test-hierarchy.yml"]
     },
     {
       "id": "production-config-compose",
@@ -135,7 +135,7 @@
       "credentialKeys": [],
       "requiredFor": ["baseline", "fast", "release"],
       "benchmarkLanes": ["fast-candidates"],
-      "pathSelectors": ["internal/**", "scripts/verify-parity-fixtures.mjs", "plans/**"]
+      "pathSelectors": ["api/**", "internal/**", "scripts/verify-parity-fixtures.mjs", "plans/**"]
     },
     {
       "id": "integration-isolation",

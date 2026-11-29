@@ -217,8 +217,53 @@ func referenceRequest() stateful.RunInput {
 	return stateful.RunInput{ProfileID: "CPA Responses", UserPrompt: "Reply with OK.", CallType: hardenllm.CallTypeText, RecoveryPolicy: json.RawMessage(referenceContractPolicy)}
 }
 
+type referenceWireEvent struct {
+	Sequence    uint64
+	RunID, Type string
+	Data        json.RawMessage
+}
+
+func readReferenceEvents(t *testing.T, response *http.Response) []referenceWireEvent {
+	t.Helper()
+	defer response.Body.Close()
+	if response.StatusCode != 200 || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatal("reference SSE unavailable", response.StatusCode)
+	}
+	scanner := bufio.NewScanner(response.Body)
+	scanner.Buffer(make([]byte, 64<<10), 16<<20)
+	var events []referenceWireEvent
+	var sequence uint64
+	for scanner.Scan() {
+		line := scanner.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		data := []byte(strings.TrimPrefix(line, "data: "))
+		if err := contract.Validate("ReferenceRunProgressEvent", data); err != nil {
+			t.Fatal(err)
+		}
+		var event referenceWireEvent
+		if json.Unmarshal(data, &event) != nil {
+			t.Fatal("invalid SSE event")
+		}
+		if event.Sequence <= sequence {
+			t.Fatalf("event sequence %d did not increase after %d", event.Sequence, sequence)
+		}
+		sequence = event.Sequence
+		if event.RunID == "" || (len(events) > 0 && event.RunID != events[0].RunID) {
+			t.Fatalf("unexpected execution identity %q at sequence %d", event.RunID, sequence)
+		}
+		events = append(events, event)
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
 func TestReferenceContract(t *testing.T) {
 	t.Parallel()
+	t.Run("rerun repair cache replay via SSE and history", testReferenceRecoveryReplay)
 	t.Run("every companion method requires one bearer and rejects caller scope", func(t *testing.T) {
 		f := referenceHTTP(t, true, false)
 		id := "00000000-0000-4000-8000-000000000001"
@@ -360,42 +405,8 @@ func TestReferenceContract(t *testing.T) {
 	t.Run("SSE has progress one terminal and later recording with monotonic IDs", func(t *testing.T) {
 		f := referenceHTTP(t, true, false)
 		response := f.request(t, f.keyA, "POST", "/api/v1/run", referenceRequest(), "text/event-stream")
-		defer response.Body.Close()
-		if response.StatusCode != 200 || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-			t.Fatal("reference SSE unavailable", response.StatusCode)
-		}
-		scanner := bufio.NewScanner(response.Body)
-		scanner.Buffer(make([]byte, 64<<10), 16<<20)
-		var sequence uint64
-		runID := ""
 		progress, terminals, recordings := 0, 0, 0
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data: ") {
-				continue
-			}
-			data := []byte(strings.TrimPrefix(line, "data: "))
-			if err := contract.Validate("ReferenceRunProgressEvent", data); err != nil {
-				t.Fatal(err)
-			}
-			var event struct {
-				Sequence    uint64
-				RunID, Type string
-				Data        json.RawMessage
-			}
-			if json.Unmarshal(data, &event) != nil {
-				t.Fatal("invalid SSE event")
-			}
-			if event.Sequence <= sequence {
-				t.Fatal("nonmonotonic event sequence")
-			}
-			sequence = event.Sequence
-			if runID == "" {
-				runID = event.RunID
-			}
-			if event.RunID != runID {
-				t.Fatal("event changed execution identity")
-			}
+		for _, event := range readReferenceEvents(t, response) {
 			switch event.Type {
 			case "run.progress":
 				if terminals != 0 {
@@ -417,9 +428,6 @@ func TestReferenceContract(t *testing.T) {
 					t.Fatal("recording outcome missing")
 				}
 			}
-		}
-		if err := scanner.Err(); err != nil {
-			t.Fatal(err)
 		}
 		if progress == 0 || terminals != 1 || recordings != 1 || f.calls.Load() != 1 {
 			t.Fatal("SSE duplicated or lost lifecycle", progress, terminals, recordings, f.calls.Load())

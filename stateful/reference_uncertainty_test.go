@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -157,5 +158,42 @@ func TestReferenceProviderUncertainty(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A known local stop and an effect-owned outcome reach the public projection together.
+type markedRunFailure struct {
+	error
+	unconfirmed bool
+}
+
+func (e markedRunFailure) InferenceUnconfirmed() bool { return e.unconfirmed }
+
+func TestReferenceUncertaintyProjection(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("private provider detail")
+	for _, stop := range []struct {
+		err  error
+		code string
+	}{
+		{context.Canceled, "canceled"}, {context.DeadlineExceeded, "deadline_exceeded"},
+	} {
+		for _, tc := range []struct {
+			name    string
+			failure error
+			want    string
+		}{
+			{"marker true", markedRunFailure{cause, true}, "execution_unconfirmed"},
+			{"marker false", markedRunFailure{cause, false}, stop.code},
+			{"uncertain provider code", &hardenllm.ProviderError{Err: cause, Code: "execution_unconfirmed"}, "execution_unconfirmed"},
+			{"known provider code", &hardenllm.ProviderError{Err: cause, Code: "ECONNRESET"}, stop.code},
+		} {
+			t.Run(stop.code+"/"+tc.name, func(t *testing.T) {
+				problem := ProjectRunError(errors.Join(stop.err, tc.failure))
+				if problem == nil || problem.Code != tc.want || strings.Contains(problem.Message, cause.Error()) {
+					t.Fatalf("projected problem=%+v, want %s without provider detail", problem, tc.want)
+				}
+			})
+		}
 	}
 }

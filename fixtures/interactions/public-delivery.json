@@ -1,0 +1,32 @@
+{
+  "modelId": "ordinary-public-delivery-v1",
+  "strength": 2,
+  "parameters": {
+    "public": ["chat", "responses"],
+    "wire": ["chat", "responses", "agent"],
+    "route": ["matching", "translated"],
+    "accepted": ["generation", "repair"],
+    "cache": ["fresh", "hit"],
+    "delivery": ["json", "sse"]
+  },
+  "constraints": [
+    {"public":"chat","wire":"chat","route":"translated"},
+    {"public":"responses","wire":"responses","route":"translated"},
+    {"public":"chat","wire":"responses","route":"matching"},
+    {"public":"responses","wire":"chat","route":"matching"},
+    {"wire":"agent","route":"matching"}
+  ],
+  "requiredInteractions": [["route", "accepted", "cache"]],
+  "requiredRows": ["responses-agent-generation-fresh", "chat-native-generation-hit", "responses-native-generation-fresh"],
+  "rows": [
+    {"id":"responses-agent-generation-fresh","public":"responses","wire":"agent","route":"translated","accepted":"generation","cache":"fresh","delivery":"json","expected":"normalized"},
+    {"id":"chat-native-generation-hit","public":"chat","wire":"chat","route":"matching","accepted":"generation","cache":"hit","delivery":"sse","expected":"native"},
+    {"id":"responses-native-generation-fresh","public":"responses","wire":"responses","route":"matching","accepted":"generation","cache":"fresh","delivery":"sse","expected":"native"},
+    {"id":"chat-from-responses-repair-hit","public":"chat","wire":"responses","route":"translated","accepted":"repair","cache":"hit","delivery":"json","expected":"normalized"},
+    {"id":"responses-from-chat-repair-fresh","public":"responses","wire":"chat","route":"translated","accepted":"repair","cache":"fresh","delivery":"sse","expected":"normalized"},
+    {"id":"chat-matching-repair-fresh","public":"chat","wire":"chat","route":"matching","accepted":"repair","cache":"fresh","delivery":"json","expected":"normalized"},
+    {"id":"chat-from-agent-repair-hit","public":"chat","wire":"agent","route":"translated","accepted":"repair","cache":"hit","delivery":"sse","expected":"normalized"},
+    {"id":"responses-matching-repair-hit","public":"responses","wire":"responses","route":"matching","accepted":"repair","cache":"hit","delivery":"sse","expected":"normalized"},
+    {"id":"responses-from-chat-generation-hit","public":"responses","wire":"chat","route":"translated","accepted":"generation","cache":"hit","delivery":"json","expected":"normalized"}
+  ]
+}
