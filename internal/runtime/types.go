@@ -315,6 +315,12 @@ type ResultSource struct {
 	Producer      *ExecutionTarget `json:"producer,omitempty"`
 }
 
+// ParseFailureEvidence identifies the attempt that supplied the original rejected answer.
+type ParseFailureEvidence struct {
+	Attempt     int
+	RawResponse string
+}
+
 type CallRecord struct {
 	NativeResponse       map[string]any `json:"-"`
 	ProjectionCallID     string
@@ -328,7 +334,7 @@ type CallRecord struct {
 	ResultSource         ResultSource
 	Accounting           Accounting
 	Attempts             []AttemptRecord
-	ParseFailureResponse json.RawMessage
+	ParseFailureEvidence ParseFailureEvidence
 	GenerationTarget     ExecutionTarget
 	Branch               string
 	StopReason           string

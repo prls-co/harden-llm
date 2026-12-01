@@ -82,6 +82,8 @@ type preparedRequest struct {
 	nativeResponse bool
 }
 
+func (request preparedRequest) PermitsNativeResponse() bool { return request.nativeResponse }
+
 // NewRouter creates a router with one hardened, reusable egress client.
 func NewRouter(config Config) (*Router, error) {
 	guard, err := newEndpointGuard(config.EndpointPolicy)
@@ -118,7 +120,7 @@ func NewRouter(config Config) (*Router, error) {
 // origin-bound request. No credential is placed in the operation descriptor.
 func (router *Router) Prepare(ctx context.Context, connection runtime.Connection, credential runtime.Credential, call runtime.Call) (runtime.PreparedOperation, error) {
 	if router == nil || router.client == nil || router.guard == nil {
-		return runtime.PreparedOperation{}, errors.New("providers: router is not initialized")
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: errors.New("providers: router is not initialized")}
 	}
 	if err := validateConnection(connection, call); err != nil {
 		return runtime.PreparedOperation{}, err
@@ -141,14 +143,14 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	}
 	identity, requestURL, err := endpointURL(connection.BaseURL, connection.APIInferenceType, path)
 	if err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	if _, err = router.guard.validateURL(requestURL.String()); err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	headers, err := providerHeaders(connection.APIInferenceType, credential)
 	if err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -180,7 +182,7 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	}
 	request := preparedRequest{
 		url: requestURL, headers: headers, body: body, provider: provider, protocol: protocol,
-		callType: call.CallType, timeout: timeout, operation: operation, nativeResponse: nativeResponse,
+		callType: call.CallType, timeout: timeout, operation: operation,
 		webSearch: fallbackWebSearch(connection, call),
 	}
 	if searchRequested(call) {
@@ -189,6 +191,7 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 			request.searchMode = "native"
 		}
 	}
+	request.nativeResponse = nativeResponse && request.searchMode != "jina"
 	return runtime.PreparedOperation{Operation: operation, Opaque: request}, nil
 }
 
@@ -899,12 +902,12 @@ func validateConnection(connection runtime.Connection, call runtime.Call) error 
 		return errors.New("providers: connection ID and model ID are required")
 	}
 	if strings.TrimSpace(connection.BaseURL) == "" {
-		return errors.New("providers: connection base URL is required")
+		return &runtime.ConfigurationError{Err: errors.New("providers: connection base URL is required")}
 	}
 	switch connection.APIInferenceType {
 	case "responses", "chat-completions", "gemini-generate-content", "anthropic-messages":
 	default:
-		return fmt.Errorf("providers: unsupported API inference type %q", connection.APIInferenceType)
+		return &runtime.ConfigurationError{Err: fmt.Errorf("providers: unsupported API inference type %q", connection.APIInferenceType)}
 	}
 	if call.CallType != "text" && call.CallType != "structured" {
 		return fmt.Errorf("providers: unsupported call type %q", call.CallType)

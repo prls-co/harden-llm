@@ -69,7 +69,7 @@ func (record *CallRecord) writeCachedResult(ctx context.Context, cache Cache, ob
 
 // lookupCache runs after the active generation hash is known. Repair attempts
 // leave that identity untouched, so both execution paths replay the same data.
-func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connection Connection, target ExecutionTarget, call Call, now func() time.Time) (bool, error) {
+func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connection Connection, target ExecutionTarget, call Call, prepared PreparedOperation, now func() time.Time) (bool, error) {
 	switch record.Cache.Mode {
 	case cachekey.ModeOff:
 		return false, nil
@@ -83,7 +83,7 @@ func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connecti
 		}
 		if err == nil && found {
 			if validateCacheProvenance(cached, target, call.CallType) != nil ||
-				admitObservedResult(cacheContext, connection, cached.Producer, call, cached.ProviderResult, false) != nil {
+				admitObservedResult(cacheContext, connection, cached.Producer, call, &cached.ProviderResult, cached.CompletedBy == "repair", cached.CompletedBy == "generation" && PermitsNativeResponse(prepared)) != nil {
 				err = ErrCacheIntegrity
 			}
 			if stopped := executionContextError(ctx, now()); stopped != nil {

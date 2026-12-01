@@ -3,6 +3,8 @@ package runtime
 import (
 	"encoding/json"
 	"strings"
+
+	contractschema "github.com/prls-co/harden-llm/internal/schema"
 )
 
 // NativeOutput is the answer selected from a native Responses or Chat envelope.
@@ -28,99 +30,90 @@ func ExtractNativeOutput(protocol string, response map[string]any, finalOnly boo
 				return NativeOutput{Refusal: true}
 			}
 		}
-		if finalOnly {
-			output := arrayValue(response["output"])
-			if index := FinalResponseOutput(response); index >= 0 {
-				output = output[index : index+1]
-			} else {
-				output = []any{}
-			}
-			response = map[string]any{"output": output}
-		}
-		outputText, outputTextPresent := response["output_text"]
-		var text string
+		var selected any
+		hasParsedOnlyPart := false
+		hasOpaquePart := false
+		var contentText strings.Builder
+		var toolCalls []AssistantToolCall
 		textItems := 0
-		if outputTextPresent && outputText != nil {
-			value, ok := outputText.(string)
-			if !ok {
-				return NativeOutput{Malformed: true}
-			}
-			text = value
+		final := -1
+		if finalOnly {
+			final = FinalResponseOutput(response)
 		}
-		outputValue, outputPresent := response["output"]
-		toolCalls := make([]AssistantToolCall, 0)
-		if outputPresent && outputValue != nil {
-			outputArray, ok := outputValue.([]any)
-			if !ok {
+		for i, raw := range arrayValue(response["output"]) {
+			item := objectValue(raw)
+			switch item["type"] {
+			case "function_call":
+				call, ok := responsesToolCall(item)
+				if !ok || len(toolCalls) == maxAssistantCalls {
+					return NativeOutput{Malformed: true}
+				}
+				toolCalls = append(toolCalls, call)
+				continue
+			case "message", nil:
+			default:
+				continue
+			}
+			parts, present := item["content"]
+			if !present && item["type"] == "message" {
 				return NativeOutput{Malformed: true}
 			}
-			if len(outputArray) == 0 && outputTextPresent {
-				return NativeOutput{Empty: true}
-			}
-			var contentText strings.Builder
-			for _, messageValue := range outputArray {
-				message, ok := messageValue.(map[string]any)
-				if !ok {
-					return NativeOutput{Malformed: true}
+			before := contentText.Len()
+			for _, rawPart := range arrayValue(parts) {
+				part := objectValue(rawPart)
+				if part["type"] == "refusal" {
+					return NativeOutput{Refusal: true}
 				}
-				messageType := stringValue(message["type"])
-				if messageType == "function_call" {
-					call, valid := responsesToolCall(message)
-					if !valid || len(toolCalls) == 128 {
-						return NativeOutput{Malformed: true}
-					}
-					toolCalls = append(toolCalls, call)
-					continue
-				}
-				contentValue, contentPresent := message["content"]
-				if !contentPresent {
-					if messageType == "message" {
-						return NativeOutput{Malformed: true}
+				if !IsResponseTextPart(part) {
+					if !finalOnly || final == i {
+						hasOpaquePart = true
 					}
 					continue
 				}
-				if contentValue == nil {
+				if strings.TrimSpace(stringValue(part["refusal"])) != "" {
+					return NativeOutput{Refusal: true}
+				}
+				if finalOnly && final != i {
 					continue
 				}
-				content, ok := contentValue.([]any)
-				if !ok {
-					return NativeOutput{Malformed: true}
-				}
-				before := contentText.Len()
-				for _, partValue := range content {
-					part, ok := partValue.(map[string]any)
-					if !ok {
-						return NativeOutput{Malformed: true}
-					}
-					if stringValue(part["type"]) == "refusal" || strings.TrimSpace(stringValue(part["refusal"])) != "" {
-						return NativeOutput{Refusal: true}
-					}
-					if parsed := part["parsed"]; parsed != nil {
-						return NativeOutput{Value: parsed}
-					}
-					if parsed := part["json"]; parsed != nil {
-						return NativeOutput{Value: parsed}
-					}
-					for _, key := range []string{"text", "content"} {
-						value, present := part[key]
-						if !present || value == nil {
-							continue
-						}
-						partText, ok := value.(string)
-						if !ok {
+				for _, key := range []string{"parsed", "json"} {
+					if v := part[key]; v != nil {
+						if selected != nil && !contractschema.EqualJSONValue(selected, v) {
 							return NativeOutput{Malformed: true}
 						}
-						contentText.WriteString(partText)
-						break
+						selected = v
 					}
 				}
-				if contentText.Len() > before {
-					textItems++
+				if text, ok := ResponsePartText(part); ok {
+					contentText.WriteString(text)
+				} else if part["parsed"] != nil || part["json"] != nil {
+					hasParsedOnlyPart = true
 				}
 			}
-			if strings.TrimSpace(text) == "" {
-				text = contentText.String()
+			if before < contentText.Len() {
+				textItems++
 			}
+		}
+		text := contentText.String()
+		if aggregate, ok := response["output_text"].(string); !finalOnly && ok && strings.TrimSpace(aggregate) != "" {
+			if items, present := response["output"].([]any); present && len(items) == 0 {
+				return NativeOutput{Empty: true}
+			}
+			text = aggregate
+		}
+		if selected != nil {
+			if len(toolCalls) > 0 {
+				return NativeOutput{Malformed: true}
+			}
+			fragments := contentText.String()
+			if fragments == "" && !hasParsedOnlyPart {
+				// Every parsed candidate has explicitly empty display text.
+				return NativeOutput{Malformed: true}
+			}
+			if fragments != "" && !matchesNativeText(selected, fragments, true) || text != fragments && !matchesNativeText(selected, text, true) {
+				return NativeOutput{Malformed: true}
+			}
+			return NativeOutput{Value: selected, Text: text, TextItems: textItems}
 		}
 		if len(toolCalls) > 0 {
 			return NativeOutput{Value: AssistantOutput{Content: text, ToolCalls: toolCalls}, TextItems: textItems}
@@ -128,7 +121,11 @@ func ExtractNativeOutput(protocol string, response map[string]any, finalOnly boo
 		if strings.TrimSpace(text) != "" {
 			return NativeOutput{Text: text, TextItems: textItems}
 		}
-		if outputPresent || outputTextPresent {
+		if hasOpaquePart {
+			// An unrecognized payload does not establish a retryable empty response.
+			return NativeOutput{Malformed: true}
+		}
+		if _, ok := response["output"]; ok || response["output_text"] != nil {
 			return NativeOutput{Empty: true}
 		}
 		return NativeOutput{Malformed: true}
@@ -156,7 +153,7 @@ func ExtractNativeOutput(protocol string, response map[string]any, finalOnly boo
 			return NativeOutput{Malformed: true}
 		}
 		toolCalls, valid := chatToolCalls(message["tool_calls"])
-		if !valid || len(toolCalls) > 128 {
+		if !valid {
 			return NativeOutput{Malformed: true}
 		}
 		text := stringValue(content)
@@ -172,18 +169,33 @@ func ExtractNativeOutput(protocol string, response map[string]any, finalOnly boo
 	}
 }
 
-func responsesToolCall(message map[string]any) (AssistantToolCall, bool) {
-	id, idOK := message["call_id"].(string)
-	name, nameOK := message["name"].(string)
-	arguments, argumentsOK := message["arguments"].(string)
-	itemID := stringValue(message["id"])
-	if !idOK || strings.TrimSpace(id) == "" || !nameOK || strings.TrimSpace(name) == "" || !argumentsOK || !json.Valid([]byte(arguments)) {
-		return AssistantToolCall{}, false
+// IsResponseTextPart accepts output_text and the supported untyped answer aliases.
+func IsResponseTextPart(part map[string]any) bool {
+	kind, present := part["type"]
+	return !present || kind == "output_text"
+}
+
+// ResponsePartText returns the exact text fragment of a recognized answer part.
+func ResponsePartText(part map[string]any) (string, bool) {
+	if !IsResponseTextPart(part) {
+		return "", false
 	}
-	return AssistantToolCall{
-		ID: id, ItemID: itemID, Type: "function",
-		Function: FunctionCall{Name: name, Arguments: arguments},
-	}, true
+	if text, ok := part["text"].(string); ok {
+		return text, true
+	}
+	text, ok := part["content"].(string)
+	return text, ok
+}
+
+const maxAssistantCalls = 128
+
+func validAssistantCall(call AssistantToolCall) bool {
+	return call.Type == "function" && strings.TrimSpace(call.ID) != "" && strings.TrimSpace(call.Function.Name) != "" && json.Valid([]byte(call.Function.Arguments))
+}
+
+func responsesToolCall(message map[string]any) (AssistantToolCall, bool) {
+	call := AssistantToolCall{ID: stringValue(message["call_id"]), ItemID: stringValue(message["id"]), Type: "function", Function: FunctionCall{Name: stringValue(message["name"]), Arguments: stringValue(message["arguments"])}}
+	return call, validAssistantCall(call)
 }
 
 func chatToolCalls(value any) ([]AssistantToolCall, bool) {
@@ -191,25 +203,18 @@ func chatToolCalls(value any) ([]AssistantToolCall, bool) {
 		return nil, true
 	}
 	items, ok := value.([]any)
-	if !ok {
+	if !ok || len(items) > maxAssistantCalls {
 		return nil, false
 	}
 	calls := make([]AssistantToolCall, 0, len(items))
-	for _, itemValue := range items {
-		item, ok := itemValue.(map[string]any)
-		if !ok || stringValue(item["type"]) != "function" {
-			return nil, false
-		}
+	for _, raw := range items {
+		item := objectValue(raw)
 		function := objectValue(item["function"])
-		arguments, argumentsOK := function["arguments"].(string)
-		name := stringValue(function["name"])
-		id := stringValue(item["id"])
-		if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" || !argumentsOK || !json.Valid([]byte(arguments)) {
+		call := AssistantToolCall{ID: stringValue(item["id"]), Type: stringValue(item["type"]), Function: FunctionCall{Name: stringValue(function["name"]), Arguments: stringValue(function["arguments"])}}
+		if !validAssistantCall(call) {
 			return nil, false
 		}
-		calls = append(calls, AssistantToolCall{
-			ID: id, Type: "function", Function: FunctionCall{Name: name, Arguments: arguments},
-		})
+		calls = append(calls, call)
 	}
 	return calls, true
 }
@@ -235,10 +240,11 @@ func validResponsesOutputShape(response map[string]any) bool {
 		if !ok {
 			return false
 		}
-		for _, key := range []string{"type"} {
-			if value, present := item[key]; present && value != nil && !isString(value) {
-				return false
-			}
+		if value, present := item["type"]; present && strings.TrimSpace(stringValue(value)) == "" {
+			return false
+		}
+		if item["type"] != nil && item["type"] != "message" {
+			continue
 		}
 		contentValue, contentPresent := item["content"]
 		if !contentPresent || contentValue == nil {
@@ -251,6 +257,15 @@ func validResponsesOutputShape(response map[string]any) bool {
 		for _, partValue := range content {
 			part, ok := partValue.(map[string]any)
 			if !ok {
+				return false
+			}
+			if kind, present := part["type"]; present && strings.TrimSpace(stringValue(kind)) == "" {
+				return false
+			}
+			if !IsResponseTextPart(part) && part["type"] != "refusal" {
+				continue
+			}
+			if text, ok := part["text"].(string); ok && part["content"] != nil && part["content"] != text {
 				return false
 			}
 			for _, key := range []string{"type", "text", "content", "refusal"} {

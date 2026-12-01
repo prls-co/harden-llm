@@ -4,9 +4,11 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -50,6 +52,7 @@ func (c *projectionCache) Delete(_ context.Context, key string) error {
 }
 
 func TestResponsesSearchProjection(t *testing.T) {
+	t.Run("multipart_size_bound", testSearchMultipartSizeBound)
 	fixture, err := os.ReadFile("../../providers/testdata/web_search/openai_responses.json")
 	if err != nil {
 		t.Fatal(err)
@@ -496,6 +499,333 @@ func TestResponsesSearchProjectionNoReportedSearch(t *testing.T) {
 		raw, err := json.Marshal(got)
 		if err != nil || string(raw) != expected {
 			t.Fatalf("no-search golden changed: %s %v", raw, err)
+		}
+	}
+}
+
+func searchGateway(t *testing.T, protocol string, wire []byte) (*API, *hardenllm.Client, *countedContractCache, *atomic.Int32) {
+	t.Helper()
+	calls := new(atomic.Int32)
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(wire)
+	}))
+	t.Cleanup(up.Close)
+	cache := &countedContractCache{projectionCache: projectionCache{records: map[string]hardenllm.CacheRecord{}}}
+	opts := contractClientOptions(up)
+	opts.Connections[0].Protocol = protocol
+	opts.Connections[0].SupportsWebSearch = true
+	opts.Cache = cache
+	client, err := stateful.NewClient(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := newContractAPI(t, up)
+	gateway.clientForKey = func(string) (*hardenllm.Client, error) { return client, nil }
+	return gateway, client, cache, calls
+}
+
+func searchAggregateWire(t *testing.T, messages [][]string, aggregate string) []byte {
+	t.Helper()
+	var items []any
+	for i, msg := range messages {
+		if i == len(messages)-1 {
+			items = append(items, map[string]any{"type": "web_search_call", "status": "completed"})
+		}
+		var parts []any
+		for _, part := range msg {
+			parts = append(parts, map[string]any{"type": "output_text", "text": part})
+		}
+		items = append(items, map[string]any{"type": "message", "role": "assistant", "content": parts})
+	}
+	wire, err := json.Marshal(map[string]any{"status": "completed", "output": items, "output_text": aggregate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
+}
+
+const searchProjectionRequest = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}]}`
+
+func testSearchMultipartSizeBound(t *testing.T) {
+	large := strings.Repeat("x", maximumResponseBytes/2-512)
+	const answer = "final 🚲"
+	wire := searchAggregateWire(t, [][]string{{large[:len(large)/2], large[len(large)/2:]}, {answer}}, large+"\n"+answer)
+	if len(wire) >= maximumResponseBytes || len(wire) < maximumResponseBytes-2048 {
+		t.Fatalf("bad fixture size: %d", len(wire))
+	}
+	for _, tc := range []struct {
+		name  string
+		bytes []byte
+		want  int
+	}{
+		{"over bound", append(append([]byte(nil), wire...), []byte(strings.Repeat(" ", maximumResponseBytes+1-len(wire)))...), http.StatusBadGateway},
+		{"under bound", wire, http.StatusOK},
+	} {
+		gate, _, _, calls := searchGateway(t, "responses", tc.bytes)
+		w := postOrdinary(gate, "/v1/responses", searchProjectionRequest)
+		t.Logf("%s: bytes=%d max=%d status=%d calls=%d", tc.name, len(tc.bytes), maximumResponseBytes, w.Code, calls.Load())
+		if w.Code != tc.want || calls.Load() != 1 {
+			t.Fatalf("%s: HTTP %d want %d, calls=%d", tc.name, w.Code, tc.want, calls.Load())
+		}
+		if tc.want == http.StatusBadGateway && !strings.Contains(w.Body.String(), `"code":"RESPONSE_TOO_LARGE"`) {
+			t.Fatalf("expected existing size limit: %s", w.Body)
+		}
+		if w.Code == http.StatusOK {
+			var r struct {
+				Text string `json:"output_text"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || r.Text != answer {
+				t.Fatalf("unexpected final text: %q, %v", r.Text, err)
+			}
+		}
+	}
+}
+
+func TestResponsesSearchProjectionMessageJoins(t *testing.T) {
+	const first, second, last = "α β", " two ", "answer 🚲"
+	messages := [][]string{{"α", " β"}, {""}, {second}, {last}}
+	for _, tc := range []struct {
+		name, aggregate string
+		want            int
+	}{
+		{"final only", last, 200}, {"empty join", first + second + last, 200}, {"space", first + " " + second + " " + last, 200},
+		{"LF", first + "\n" + second + "\n" + last, 200}, {"two LF", first + "\n\n" + second + "\n\n" + last, 200},
+		{"mixed", first + " " + second + "\n" + last, 502}, {"reordered", second + first + last, 502}, {"changed part", "αβ" + second + last, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate, _, _, calls := searchGateway(t, "responses", searchAggregateWire(t, messages, tc.aggregate))
+			w := postOrdinary(gate, "/v1/responses", searchProjectionRequest)
+			if w.Code != tc.want || calls.Load() != 1 {
+				t.Fatalf("HTTP %d, want %d, calls=%d", w.Code, tc.want, calls.Load())
+			}
+			if tc.want == 200 {
+				var r struct {
+					Text string `json:"output_text"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || r.Text != last {
+					t.Fatalf("final-only text=%q err=%v", r.Text, err)
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesSearchProjectionPublicGoAndDelivery(t *testing.T) {
+	const answer = "café 🚲"
+	const file = `{"type":"file_citation","file_id":"f"}`
+	const web = `{"type":"url_citation","start_index":5,"end_index":6,"url":"https://example.test/a","title":"A"}`
+	const wire = `{"status":"completed","output":[
+{"type":"web_search_call","status":"completed","action":{"type":"unknown action","queries":["dropped"]}},
+{"type":"web_search_call","id":"","status":"completed","action":{"type":"search","query":"q","queries":["retained"],"sources":[{"type":"url","url":"https://example.test/a"}]}},
+{"type":"web_search_call","status":"completed"},
+{"type":"message","role":"assistant","content":[{"type":"output_text","content":"` + answer + `","annotations":[` + file + `,"unexpected",{"type":null},` + web + `]}]}]}`
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("search=%t", enabled), func(t *testing.T) {
+			gate, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+			input := `{"model":"fixture","input":"hello"`
+			if enabled {
+				input += `,"tools":[{"type":"web_search"}]`
+			}
+			base := input + `,"harden":{"cache":"cache"}}`
+			var decoded responsesRequest
+			w := httptest.NewRecorder()
+			if !decodeGeneration(w, []byte(base), &decoded, true) {
+				t.Fatal(w.Body)
+			}
+			prepared, ok := prepareResponses(w, decoded)
+			if !ok {
+				t.Fatal(w.Body)
+			}
+			req := prepared.Request
+			req.ConnectionID, req.RecoveryPolicy, req.CacheMode = prepared.Connection, prepared.Recovery, prepared.Cache
+			fresh, err := client.Call(context.Background(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawPart := func(native map[string]any) map[string]any {
+				items := native["output"].([]any)
+				return items[len(items)-1].(map[string]any)["content"].([]any)[0].(map[string]any)
+			}
+			assertGo := func(r hardenllm.Result) {
+				t.Helper()
+				part := rawPart(r.NativeResponse)
+				a := part["annotations"].([]any)
+				if len(a) != 1 || a[0].(map[string]any)["type"] != "file_citation" {
+					t.Errorf("public Go annotations = %v", a)
+				}
+				items := r.NativeResponse["output"].([]any)
+				if enabled {
+					if len(items) != 3 || len(r.Search.Calls) != 2 || len(r.Search.Citations) != 1 || items[0].(map[string]any)["action"].(map[string]any)["type"] != "search" {
+						t.Errorf("unexpected call occurrences: %v", items)
+					}
+				} else if len(items) != 1 || r.Search != nil {
+					t.Errorf("unrequested search retained: %v", items)
+				}
+			}
+			assertGo(fresh)
+			rec := cache.records[fresh.Cache.OperationHash]
+			if len(rec.ProviderResult) == 0 {
+				t.Fatal("missing fresh row")
+			}
+			var record map[string]any
+			if err := json.Unmarshal(rec.ProviderResult, &record); err != nil {
+				t.Fatal(err)
+			}
+			part := rawPart(record["nativeResponse"].(map[string]any))
+			var legacy []any
+			if err := json.Unmarshal([]byte("["+file+","+web+"]"), &legacy); err != nil {
+				t.Fatal(err)
+			}
+			part["annotations"] = legacy
+			rec.ProviderResult, err = json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cache.records[rec.OperationHash] = rec
+			hit, err := client.Call(context.Background(), req)
+			if err != nil || !hit.Cache.Served || calls.Load() != 1 || cache.writes != 1 {
+				t.Fatalf("replay served=%t calls=%d writes=%d err=%v", hit.Cache.Served, calls.Load(), cache.writes, err)
+			}
+			assertGo(hit)
+			before, err := json.Marshal(hit.NativeResponse)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, include := range []bool{false, true, false} {
+				r, err := responsesResponse("fixture", hit, 1, include, false, include)
+				if err != nil {
+					t.Fatal(err)
+				}
+				items := r["output"].([]any)
+				if enabled && len(items) == 3 {
+					call := items[0].(map[string]any)
+					action := call["action"].(map[string]any)
+					_, has := action["sources"]
+					if has != include || call["id"] != "ws_"+fresh.CallID+"_0" || fmt.Sprint(action["queries"]) != "[retained]" || items[1].(map[string]any)["action"] != nil {
+						t.Errorf("call options/identity/extensions: %v", items[:2])
+					}
+				}
+				wantAnnotations := 1
+				if enabled {
+					wantAnnotations++
+				}
+				a := rawPart(r)["annotations"].([]any)
+				if len(a) != wantAnnotations || a[0].(map[string]any)["type"] != "file_citation" || enabled && a[1].(map[string]any)["type"] != "url_citation" {
+					t.Errorf("rendered annotations = %v", a)
+				}
+				options := `,"harden":{"cache":"cache","diagnostics":false}}`
+				if include {
+					options = `,"include":["web_search_call.action.sources"],"harden":{"cache":"cache","diagnostics":true}}`
+				}
+				httpReply := postOrdinary(gate, "/v1/responses", input+options)
+				var body map[string]any
+				if httpReply.Code != http.StatusOK || httpReply.Header().Get("Cache-Status") != "harden-llm; hit" || json.Unmarshal(httpReply.Body.Bytes(), &body) != nil {
+					t.Fatalf("HTTP cache read: %d %s", httpReply.Code, httpReply.Body)
+				}
+				want, _ := json.Marshal(r["output"])
+				got, _ := json.Marshal(body["output"])
+				if string(got) != string(want) || (body["harden"] != nil) != include {
+					t.Errorf("HTTP options/projection: %s", httpReply.Body)
+				}
+				after, err := json.Marshal(hit.NativeResponse)
+				if err != nil || string(before) != string(after) || string(cache.records[rec.OperationHash].ProviderResult) != string(rec.ProviderResult) || calls.Load() != 1 || cache.writes != 1 {
+					t.Errorf("render changed input, row or execution costs")
+				}
+			}
+			if enabled {
+				for _, tc := range []struct {
+					name   string
+					change func([]any) []any
+				}{
+					{"missing", func(items []any) []any { return items[1:] }},
+					{"extra", func(items []any) []any { return append(items, items[0]) }},
+					{"reordered", func(items []any) []any { items[0], items[1] = items[1], items[0]; return items }},
+					{"persisted sources", func(items []any) []any {
+						items[0].(map[string]any)["action"].(map[string]any)["sources"] = []any{}
+						return items
+					}},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						var candidate map[string]any
+						if err := json.Unmarshal(rec.ProviderResult, &candidate); err != nil {
+							t.Fatal(err)
+						}
+						native := candidate["nativeResponse"].(map[string]any)
+						native["output"] = tc.change(native["output"].([]any))
+						testRecord := rec
+						testRecord.ProviderResult, err = json.Marshal(candidate)
+						if err != nil {
+							t.Fatal(err)
+						}
+						cache.records[testRecord.OperationHash] = testRecord
+						_, err := client.Call(context.Background(), req)
+						got := cache.records[testRecord.OperationHash]
+						if !errors.Is(err, hardenllm.ErrCacheIntegrity) || calls.Load() != 1 || cache.writes != 1 || string(got.ProviderResult) != string(testRecord.ProviderResult) {
+							t.Fatalf("inconsistent stored occurrence: err=%v calls=%d writes=%d", err, calls.Load(), cache.writes)
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesSearchProjectionToolOnlyChat(t *testing.T) {
+	const wire = `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"annotations":[{"type":"file_citation","file_id":"f"},"unexpected",{"type":"url_citation","url_citation":{"url":"https://example.test/a","start_index":0,"end_index":1}}],"tool_calls":[{"id":"c","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`
+	gate, _, cache, calls := searchGateway(t, "chat-completions", []byte(wire))
+	const base = `{"model":"fixture","messages":[{"role":"user","content":"hello"}],"harden":{"cache":"cache"}`
+	for _, stream := range []bool{false, true} {
+		w := postOrdinary(gate, "/v1/chat/completions", base+fmt.Sprintf(`,"stream":%t}`, stream))
+		body := w.Body.String()
+		if w.Code != 200 || strings.Count(body, `"file_id":"f"`) != 1 || strings.Contains(body, "unexpected") || strings.Contains(body, `"url_citation"`) || !strings.Contains(body, `"finish_reason":"tool_calls"`) || stream && !strings.Contains(body, "[DONE]") {
+			t.Fatalf("chat stream=%v HTTP %d: %s", stream, w.Code, body)
+		}
+	}
+	if calls.Load() != 1 || cache.writes != 1 {
+		t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
+	}
+}
+
+func TestResponsesSearchProjectionMalformedAnnotationArray(t *testing.T) {
+	const wire = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok","annotations":{"type":"file_citation"}}]}]}`
+	gate, _, _, _ := searchGateway(t, "responses", []byte(wire))
+	w := postOrdinary(gate, "/v1/responses", searchProjectionRequest)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"annotations":[]`) {
+		t.Fatalf("annotations must be an array: HTTP %d %s", w.Code, w.Body)
+	}
+}
+
+func TestResponsesSearchProjectionStructuredAggregate(t *testing.T) {
+	const answer = `{"n":1}`
+	gate, _, _, calls := searchGateway(t, "responses", searchAggregateWire(t, [][]string{{answer}}, `{ "n": 1 }`))
+	const request = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"text":{"format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}}}`
+	w := postOrdinary(gate, "/v1/responses", request)
+	if w.Code != 200 || calls.Load() != 1 {
+		t.Fatalf("single equivalent JSON aggregate: HTTP %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Text string `json:"output_text"`
+	}
+	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Text != `{ "n": 1 }` {
+		t.Fatalf("provider aggregate changed: %q", got.Text)
+	}
+}
+
+func TestResponsesSearchProjectionCitationBounds(t *testing.T) {
+	const answer = "a🚲"
+	sum := sha256.Sum256([]byte(answer))
+	search := &hardenllm.SearchResult{CitationTextSHA256: fmt.Sprintf("%x", sum), Citations: []hardenllm.SearchCitation{
+		{StartIndex: 1, EndIndex: 2}, {StartIndex: 1, EndIndex: 3}, {StartIndex: -1, EndIndex: 1}, {StartIndex: 1, EndIndex: 1},
+	}}
+	for _, shape := range []func(hardenllm.SearchCitation) any{responsesCitation, chatCitation} {
+		r := hardenllm.Result{Search: search}
+		if got := annotations(r, answer, shape); len(got) != 1 {
+			t.Errorf("want one bounded citation: %v", got)
+		}
+		if got := annotations(r, "other", shape); len(got) != 0 {
+			t.Errorf("different text: %v", got)
 		}
 	}
 }

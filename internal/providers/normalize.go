@@ -76,7 +76,7 @@ func normalizeDecodedResponse(prepared preparedRequest, response map[string]any,
 	} else if output == nil {
 		output = text
 	}
-	if prepared.nativeResponse && prepared.searchMode != "jina" {
+	if prepared.nativeResponse {
 		if prepared.protocol != "openai.responses" && !runtime.HasOneChatChoice(response) {
 			return partial, &retry.ProviderError{Err: errors.New("expected one completed choice"), Code: "OUTPUT_MALFORMED", Category: retry.CategoryOther}
 		}
@@ -104,8 +104,7 @@ func acceptedNativeResponse(prepared preparedRequest, response map[string]any, s
 		if aggregate, ok := response["output_text"].(string); ok && aggregate != selectedText {
 			// A provider may aggregate preliminary and final messages. Once the
 			// preliminary items are removed, delivery fills the final aggregate.
-			all := runtime.ExtractNativeOutput(prepared.protocol, map[string]any{"output": items}, false)
-			if all.TextItems > 1 && all.Text == aggregate {
+			if runtime.EqualJoinedSearchAggregate(items, aggregate) {
 				delete(response, "output_text")
 			}
 		}
@@ -121,16 +120,10 @@ func acceptedNativeResponse(prepared preparedRequest, response map[string]any, s
 				continue
 			}
 		case "web_search_call":
-			if search != nil {
-				if searchIndex >= len(search.Calls) {
-					continue
-				}
-				call := search.Calls[searchIndex]
-				if call.ID != stringValue(item["id"]) || call.Status != stringValue(item["status"]) {
-					continue
-				}
-				searchIndex++
+			if search == nil || searchIndex >= len(search.Calls) || !runtime.NativeSearchCallMatches(search.Calls[searchIndex], item) {
+				continue
 			}
+			searchIndex++
 			// Source inclusion is a delivery option. Validated sources live in Search.
 			delete(objectValue(item["action"]), "sources")
 		}

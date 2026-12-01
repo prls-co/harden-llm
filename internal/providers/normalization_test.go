@@ -316,6 +316,8 @@ func TestProviderNormalizationClassifiesSafeFailures(t *testing.T) {
 	}{
 		{"refusal", "openai-compatible.chat.completions", `{"choices":[{"finish_reason":"content_filter","message":{"content":""}}]}`, retry.CategoryRefusal},
 		{"empty", "anthropic.messages", `{"content":[],"stop_reason":"end_turn"}`, retry.CategoryEmpty},
+		{"empty response message", "openai.responses", `{"output":[{"content":[],"type":"message"}],"status":"completed"}`, retry.CategoryEmpty},
+		{"unsupported response part", "openai.responses", `{"status":"completed","output":[{"type":"message","content":[{"type":"future_part","text":"metadata"}]}]}`, retry.CategoryOther},
 		{"malformed", "openai.responses", `{not-json`, retry.CategoryOther},
 		{"structured malformed", "openai-compatible.chat.completions", `{"choices":[{"finish_reason":"stop","message":{"content":"{\"answer\":\"\\uZZZZ\"}"}}]}`, retry.CategoryParse},
 	}

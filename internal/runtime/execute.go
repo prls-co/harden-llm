@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math/rand"
 	"strings"
@@ -85,7 +84,7 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 	if err := executionContextError(ctx, config.Now()); err != nil {
 		return record, err
 	}
-	prepared, err := prepareOperation(ctx, executor, invocation.Binding, call)
+	prepared, err := prepareOperation(ctx, executor, invocation.Binding, call, config.Now)
 	if err != nil {
 		return record, err
 	}
@@ -98,7 +97,7 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 		if err != nil {
 			return record, err
 		}
-		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call, config.Now); served || err != nil {
+		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call, prepared, config.Now); served || err != nil {
 			return record, err
 		}
 	}
@@ -115,19 +114,9 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 		finished := config.Now().UTC()
 		failure = record.accountAttempt(&providerAccumulator, connection, &result, failure)
 		if failure == nil {
-			var schemaRejected bool
-			failure, schemaRejected = admitProviderResult(observation.attemptContext, connection, target, call, result)
-			if schemaRejected {
-				encoded, marshalErr := json.Marshal(result.Output)
-				if marshalErr != nil {
-					failure = marshalErr
-				} else {
-					record.captureParseFailureResponse(string(encoded))
-				}
-			}
+			failure = admitProviderResult(observation.attemptContext, connection, target, call, &result, prepared)
 		}
-		record.captureParseFailureResponse(providerParseOutput(failure))
-		failure, classification := record.finalizeAttempt(ctx, config, observation, result, failure)
+		failure, classification, _ := record.finalizeAttempt(ctx, config, observation, result, failure, number, false)
 
 		attemptRecord := AttemptRecord{
 			Number: number, Target: target, Repair: call.Repair != nil, Stage: stageOriginalGenerate,
@@ -219,7 +208,7 @@ func inferenceUnconfirmed(failure error) bool {
 		(errors.As(failure, &provider) && provider.Code == "execution_unconfirmed")
 }
 
-func prepareOperation(ctx context.Context, executor Executor, binding ResolvedConnection, call Call) (PreparedOperation, error) {
+func prepareOperation(ctx context.Context, executor Executor, binding ResolvedConnection, call Call, now func() time.Time) (PreparedOperation, error) {
 	// ProviderCall is a public alias. Keep its fields source-compatible while
 	// keeping credentials for other targets and runtime callbacks out of the effect.
 	call.Connections = nil
@@ -227,6 +216,9 @@ func prepareOperation(ctx context.Context, executor Executor, binding ResolvedCo
 	call.Progress = nil
 	call.ValidateStructured = nil
 	prepared, err := executor.Prepare(ctx, binding.Connection, binding.Credential, call)
+	if stopped := executionContextError(ctx, now()); stopped != nil {
+		return PreparedOperation{}, executionContextFailure(err, stopped)
+	}
 	if err != nil {
 		return PreparedOperation{}, err
 	}
@@ -266,14 +258,24 @@ func validateLedger(ledger Ledger) error {
 	return nil
 }
 
-func acceptedOutput(output any) bool {
-	if output == nil {
-		return false
+func acceptedOutput(output any, structured bool) bool {
+	switch typed := output.(type) {
+	case AssistantOutput, *AssistantOutput:
+		a, ok := asAssistantOutput(output)
+		if structured || !ok || len(a.ToolCalls) > maxAssistantCalls || (len(a.ToolCalls) == 0 && strings.TrimSpace(a.Content) == "") {
+			return false
+		}
+		for _, call := range a.ToolCalls {
+			if !validAssistantCall(call) {
+				return false
+			}
+		}
+		return true
+	case string:
+		return strings.TrimSpace(typed) != ""
+	default:
+		return structured && output != nil
 	}
-	if text, ok := output.(string); ok {
-		return strings.TrimSpace(text) != ""
-	}
-	return true
 }
 
 func accountingProviderError() *retry.ProviderError {
@@ -318,24 +320,6 @@ func targetFromPrepared(connection Connection, prepared PreparedOperation) Execu
 		target.Provider = prepared.Operation.ResponseProjection.Provider
 	}
 	return target
-}
-
-func providerParseOutput(err error) string {
-	var providerError *retry.ProviderError
-	if errors.As(err, &providerError) && providerError.Category == retry.CategoryParse {
-		return providerError.RawResponse
-	}
-	return ""
-}
-
-func (record *CallRecord) captureParseFailureResponse(raw string) {
-	if len(record.ParseFailureResponse) > 0 || raw == "" {
-		return
-	}
-	record.ParseFailureResponse, _ = json.Marshal(map[string]string{
-		"schemaVersion": "harden-llm.parse-failure.v1",
-		"rawResponse":   raw,
-	})
 }
 
 func resolveAttemptCost(ledger Ledger, connection Connection) (accounting.Cost, error) {

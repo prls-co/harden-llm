@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -93,8 +92,8 @@ func TestStructuredRepair(t *testing.T) {
 		if record.Accounting.Provider.Cost != accounting.ExactCost(0.25, "reported") {
 			t.Fatalf("partial cost was lost: %#v", record.Accounting.Provider.Cost)
 		}
-		if !strings.Contains(string(record.ParseFailureResponse), `"rawResponse":"not-json"`) {
-			t.Fatalf("parse failure evidence was lost: %s", record.ParseFailureResponse)
+		if record.ParseFailureEvidence.Attempt != 1 || record.ParseFailureEvidence.RawResponse != "not-json" {
+			t.Fatalf("parse failure evidence was lost: %+v", record.ParseFailureEvidence)
 		}
 	})
 }
@@ -280,7 +279,10 @@ func (executor *recoveryExecutor) Execute(_ context.Context, operation PreparedO
 	if index < len(executor.failures) && executor.failures[index] != nil {
 		return ProviderResult{ProviderDispatched: true}, executor.failures[index]
 	}
-	if call.CallType == "structured" && call.Repair == nil {
+	if call.CallType == "text" {
+		return ProviderResult{ProviderDispatched: true, Output: "ok"}, nil
+	}
+	if call.Repair == nil {
 		return ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": 42}}, nil
 	}
 	return ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": "ok"}}, nil
@@ -533,4 +535,75 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 			t.Fatalf("invalid dimension record=%#v error=%v", record, err)
 		}
 	})
+}
+
+type countedRepairOutput struct {
+	count int
+	err   error
+}
+
+func (probe *countedRepairOutput) MarshalJSON() ([]byte, error) {
+	probe.count++
+	return []byte("false"), probe.err
+}
+
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-016 TEST-462
+func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
+	t.Parallel()
+	encodingErr := errors.New("fixture encoding failure")
+	for _, tc := range []struct {
+		name                                string
+		planned, schemaFailure, failMarshal bool
+		providerError                       error
+		cancel                              bool
+		wantMarshals, wantDispatches        int
+	}{
+		{name: "ordinary success", wantDispatches: 1},
+		{name: "planned success", planned: true, wantDispatches: 1},
+		{name: "non parse failure", planned: true, providerError: errors.New("fixture failure"), wantDispatches: 1},
+		{name: "schema rejected object", planned: true, schemaFailure: true, wantMarshals: 1, wantDispatches: 2},
+		{name: "partial object for provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse}, wantMarshals: 1, wantDispatches: 2},
+		{name: "required encoder fails", planned: true, schemaFailure: true, failMarshal: true, wantMarshals: 1, wantDispatches: 1},
+		{name: "canceled provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, cancel: true, wantDispatches: 1},
+		{name: "uncertain provider parse", planned: true, providerError: uncertainEffectError{&retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, true}, wantDispatches: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			probe := &countedRepairOutput{}
+			if tc.failMarshal {
+				probe.err = errors.Join(encodingErr, &retry.ProviderError{Category: retry.CategoryParse})
+			}
+			ledger := fixtureLedger(7, 3, accounting.ExactCost(0.25, "reported"))
+			steps := []scriptedAttempt{
+				{result: ProviderResult{ProviderDispatched: true, Accounting: ledger, Output: map[string]any{"ok": !tc.schemaFailure, "probe": probe}}, err: tc.providerError},
+				{result: ProviderResult{ProviderDispatched: true, Accounting: ledger, Output: map[string]any{"ok": true}}},
+			}
+			executor := newScriptedExecutor(t, "v1", steps...)
+			if tc.cancel {
+				executor.beforeExecute = cancel
+			}
+			call := decisionCall()
+			observer := &attemptOutcomeObserver{}
+			call.Observer = observer
+			policy := retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}}
+			if tc.planned {
+				policy.JSONRepair = &retry.RepairPlan{Initial: retry.RecoveryTarget{Source: "generation"}}
+			}
+			cache := &singleEntryCache{}
+			record, err := Execute(ctx, executor, call, retry.Config{Policy: policy}, Invocation{Binding: ResolvedConnection{Connection: planConnection()}, Cache: CacheOptions{Mode: cachekey.ModeCache, Store: cache}})
+			if probe.count != tc.wantMarshals || executor.executes != tc.wantDispatches || len(record.Attempts) != tc.wantDispatches ||
+				record.ParseFailureEvidence.Attempt != 0 || record.Accounting.Provider.Usage.TotalTokens() != int64(10*tc.wantDispatches) {
+				t.Fatalf("marshals=%d dispatches=%d attempts=%d raw=%t tokens=%d err=%v", probe.count, executor.executes, len(record.Attempts), record.ParseFailureEvidence.Attempt != 0, record.Accounting.Provider.Usage.TotalTokens(), err)
+			}
+			if tc.failMarshal {
+				var providerSpan, attemptSpan *retry.ProviderError
+				if !errors.Is(err, encodingErr) || record.StopReason != "terminal_error" || record.Attempts[0].Category != retry.CategoryOther || record.Attempts[0].Retryable ||
+					!errors.As(observer.provider, &providerSpan) || !errors.As(observer.attempt, &attemptSpan) || attemptSpan.Category != retry.CategoryOther || providerSpan.Category != retry.CategoryOther ||
+					record.Accounting.Provider.Cost != ledger.Cost || cache.writes != 0 {
+					t.Fatalf("err=%v attempt=%+v provider span=%v attempt span=%v cost=%+v writes=%d", err, record.Attempts[0], observer.provider, observer.attempt, record.Accounting.Provider.Cost, cache.writes)
+				}
+			}
+		})
+	}
 }

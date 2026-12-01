@@ -139,7 +139,10 @@ func TestExecutionLoopsRejectLateSuccess(t *testing.T) {
 				observer := &attemptOutcomeObserver{}
 				call.Observer = observer
 				result := progressResult(output, StreamDiagnostics{}, 7)
-				result.AssistantText = "completed output"
+				result.AssistantText = "done"
+				if callType == "structured" {
+					result.AssistantText = `{"ok":true}`
+				}
 				executor := newScriptedExecutor(t, "v1", scriptedAttempt{result: result})
 				executor.beforeExecute = func() {
 					switch stop {

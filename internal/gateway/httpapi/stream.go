@@ -6,7 +6,7 @@ import (
 	"net/http"
 )
 
-func (api *API) streamChat(writer http.ResponseWriter, request *http.Request, final chatCompletionResponse, native map[string]any) {
+func (api *API) streamChat(writer http.ResponseWriter, request *http.Request, final chatCompletionResponse, includeUsage bool) {
 	if request.Context().Err() != nil {
 		return
 	}
@@ -16,9 +16,6 @@ func (api *API) streamChat(writer http.ResponseWriter, request *http.Request, fi
 	flusher := http.NewResponseController(writer)
 	writeChunk := func(chunk map[string]any) bool {
 		chunk["id"], chunk["object"], chunk["created"], chunk["model"] = final.ID, "chat.completion.chunk", final.Created, final.Model
-		if native != nil {
-			chunk["id"], chunk["created"], chunk["model"] = native["id"], native["created"], native["model"]
-		}
 		return writeSSEData(writer, flusher, chunk)
 	}
 	if !writeChunk(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant"}, "finish_reason": nil}}}) {
@@ -27,6 +24,9 @@ func (api *API) streamChat(writer http.ResponseWriter, request *http.Request, fi
 	message := final.Choices[0].Message
 	content, _ := message.Content.(string)
 	chunks := outputChunks(content, 64<<10)
+	if len(chunks) == 0 && len(message.Annotations) > 0 {
+		chunks = []string{""}
+	}
 	for i, chunk := range chunks {
 		delta := map[string]any{"content": chunk}
 		if i == len(chunks)-1 && len(message.Annotations) > 0 {
@@ -60,11 +60,7 @@ func (api *API) streamChat(writer http.ResponseWriter, request *http.Request, fi
 	if !writeChunk(terminal) {
 		return
 	}
-	if final.Usage != nil {
-		var usage any = final.Usage
-		if reported, ok := native["usage"]; ok {
-			usage = reported
-		}
+	if usage := final.Usage; includeUsage && usage != nil {
 		if !writeChunk(map[string]any{"choices": []any{}, "usage": usage}) {
 			return
 		}

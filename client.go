@@ -236,7 +236,7 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 			secrets = append(secrets, binding.Credential.APIKey)
 			secrets = append(secrets, redaction.HeaderSecrets(binding.Credential.Headers, binding.Connection.Provider)...)
 		}
-		artifacts, captureErr := traces.ArtifactProjections(projected, record.ParseFailureResponse, secrets...)
+		artifacts, captureErr := traces.ArtifactProjections(projected, record.ParseFailureEvidence, secrets...)
 		if captureErr == nil && len(artifacts) > 0 {
 			// The trace value and bytes use the same redacted projection.
 			var detached Trace

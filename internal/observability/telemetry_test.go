@@ -253,7 +253,7 @@ func (*telemetryExecutor) Prepare(_ context.Context, connection Connection, _ co
 		Model:    call.ModelID, Payload: map[string]any{"repair": call.Repair != nil},
 		SemanticHeaders:    map[string]any{},
 		ResponseProjection: cachekey.ResponseProjection{Provider: "openai", Kind: "fixture", Version: "v1"},
-	}, Opaque: call.Repair != nil}, nil
+	}, Opaque: call}, nil
 }
 
 func assertAttemptTargets(t *testing.T, spans tracetest.SpanStubs, connections, models []string) {
@@ -283,7 +283,8 @@ func (executor *telemetryExecutor) Execute(_ context.Context, operation corerunt
 	if executor.failFirst && executor.attempts == 1 {
 		return coreruntime.ProviderResult{ProviderDispatched: true}, &retry.ProviderError{Category: retry.CategoryServer, Status: 503}
 	}
-	if repair, _ := operation.Opaque.(bool); repair {
+	call := operation.Opaque.(coreruntime.Call)
+	if call.Repair != nil {
 		return coreruntime.ProviderResult{ProviderDispatched: true,
 			Output: map[string]any{"answer": "ok"},
 			Accounting: coreruntime.Ledger{
@@ -291,8 +292,12 @@ func (executor *telemetryExecutor) Execute(_ context.Context, operation corerunt
 			},
 		}, nil
 	}
+	var output any = map[string]any{"answer": float64(42)}
+	if call.CallType == "text" {
+		output = "accepted"
+	}
 	return coreruntime.ProviderResult{ProviderDispatched: true,
-		Output: map[string]any{"answer": float64(42)},
+		Output: output,
 		Accounting: coreruntime.Ledger{
 			Usage: accounting.Usage{InputTokens: 4, OutputTokens: 1, Status: accounting.UsageComplete}, Cost: accounting.ExactCost(0.01, "reported"),
 		},

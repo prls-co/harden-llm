@@ -407,3 +407,129 @@ func TestStatelessContract(t *testing.T) {
 		}
 	})
 }
+
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-016
+func TestParseArtifactIdentifiesItsProviderAttempt(t *testing.T) {
+	t.Parallel()
+	const raw = "invalid provider-secret-sentinel input"
+	for _, tc := range []struct {
+		name                       string
+		bodies                     []string
+		planned, cancel, uncertain bool
+		owner                      int
+	}{
+		{name: "ordinary first parse", bodies: []string{raw}, owner: 1},
+		{name: "planned second parse", bodies: []string{"", raw}, planned: true, owner: 2},
+		{name: "no provider body", bodies: []string{""}},
+		{name: "planned missing both bodies", bodies: []string{"", ""}, planned: true},
+		{name: "cancel after dispatch", bodies: []string{raw}, cancel: true},
+		{name: "uncertain parse", bodies: []string{raw}, planned: true, uncertain: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e := &contractExecutor{}
+			e.execute = func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+				if e.calls > len(tc.bodies) {
+					t.Fatalf("unexpected dispatch %d", e.calls)
+				}
+				failure := &hardenllm.ProviderError{Category: "parse_error", RawResponse: tc.bodies[e.calls-1]}
+				if tc.cancel {
+					cancel()
+				}
+				if tc.uncertain {
+					failure.Code = "execution_unconfirmed"
+				}
+				return hardenllm.ProviderResult{ProviderDispatched: true}, failure
+			}
+			client, err := hardenllm.New(coreContractOptions(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := coreContractRequest()
+			request.CallType = hardenllm.CallTypeStructured
+			request.Schema = json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)
+			if tc.planned {
+				request.RecoveryPolicy = hardenllm.DefaultStructuredRecoveryPolicy()
+				request.RecoveryPolicy.MaxAttempts = 2
+			}
+			var capture hardenllm.DiagnosticCapture
+			request.CaptureDiagnostics = func(value hardenllm.DiagnosticCapture) { capture = value }
+			result, err := client.Call(ctx, request)
+			if err == nil || capture.ErrorCode != "" || e.calls != len(tc.bodies) || len(capture.Trace.Attempts) != e.calls {
+				t.Fatalf("err=%v calls=%d trace attempts=%d capture error=%s", err, e.calls, len(capture.Trace.Attempts), capture.ErrorCode)
+			}
+			if tc.owner == 0 {
+				if len(capture.Artifacts) != 1 || capture.Artifacts[0].Kind != "trace" {
+					t.Fatalf("expected trace alone, got %d artifacts", len(capture.Artifacts))
+				}
+				return
+			}
+			if len(capture.Artifacts) != 2 {
+				t.Fatalf("expected trace and parse artifacts, got %d", len(capture.Artifacts))
+			}
+			artifact := capture.Artifacts[1]
+			var payload struct {
+				RawResponse string `json:"rawResponse"`
+			}
+			if err := json.Unmarshal(artifact.Content, &payload); err != nil {
+				t.Fatal(err)
+			}
+			wantID := result.CallID + "-attempt-" + strconv.Itoa(tc.owner) + "-raw"
+			if artifact.Kind != "parse-failure-response" || artifact.ArtifactID != wantID || payload.RawResponse != "[REDACTED]" {
+				t.Fatalf("artifact %q, kind=%s redacted=%t, want %q", artifact.ArtifactID, artifact.Kind, payload.RawResponse == "[REDACTED]", wantID)
+			}
+		})
+	}
+}
+
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-016 TEST-462
+func TestRepairInputAndRawArtifactProvenance(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text, raw, wantInput string
+	}{
+		{name: "schema failure with original text", text: `{ "ok" : 42 }`, wantInput: `{ "ok" : 42 }`},
+		{name: "schema failure with only a decoded object", wantInput: `{"ok":42}`},
+		{name: "provider raw takes precedence", text: "partial text", raw: "original invalid provider response", wantInput: "original invalid provider response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &contractExecutor{}
+			e.prepare = func(_ hardenllm.ProviderConnection, _ hardenllm.ProviderCredential, call hardenllm.ProviderCall) {
+				if call.Repair != nil {
+					if len(call.Repair.History) != 1 || call.Repair.History[0].Attempt != 1 || call.Repair.History[0].Output != tc.wantInput {
+						t.Fatalf("unexpected repair history %+v", call.Repair.History)
+					}
+				}
+			}
+			e.execute = func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+				if e.calls == 1 {
+					result := hardenllm.ProviderResult{Output: map[string]any{"ok": 42}, AssistantText: tc.text, ProviderDispatched: true}
+					if tc.raw != "" {
+						return result, &hardenllm.ProviderError{Category: "parse_error", RawResponse: tc.raw}
+					}
+					return result, nil
+				}
+				return hardenllm.ProviderResult{Output: map[string]any{"ok": true}, ProviderDispatched: true}, nil
+			}
+			client, err := hardenllm.New(coreContractOptions(e))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := coreContractRequest()
+			request.CallType = hardenllm.CallTypeStructured
+			request.Schema = json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)
+			request.RecoveryPolicy = hardenllm.DefaultStructuredRecoveryPolicy()
+			var capture hardenllm.DiagnosticCapture
+			request.CaptureDiagnostics = func(value hardenllm.DiagnosticCapture) { capture = value }
+			_, err = client.Call(t.Context(), request)
+			wantArtifacts := 1
+			if tc.raw != "" || tc.text != "" {
+				wantArtifacts = 2
+			}
+			if err != nil || e.calls != 2 || capture.ErrorCode != "" || len(capture.Artifacts) != wantArtifacts {
+				t.Fatalf("err=%v calls=%d capture error=%q artifacts=%d", err, e.calls, capture.ErrorCode, len(capture.Artifacts))
+			}
+		})
+	}
+}

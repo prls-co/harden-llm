@@ -178,3 +178,99 @@ func TestRecoveryDeadlineIndependence(t *testing.T) {
 		}
 	}
 }
+
+type prepareOutcomeExecutor struct {
+	*scriptedExecutor
+	onReturn func(int) error
+}
+
+func (e *prepareOutcomeExecutor) Prepare(ctx context.Context, connection Connection, credential Credential, call Call) (PreparedOperation, error) {
+	op, err := e.scriptedExecutor.Prepare(ctx, connection, credential, call)
+	if err != nil {
+		return op, err
+	}
+	return op, e.onReturn(e.prepares)
+}
+
+func TestRecoveryPreparationOutcomes(t *testing.T) {
+	t.Parallel()
+	uncertain := &retry.ProviderError{Code: "execution_unconfirmed"}
+	localTimeout := &retry.ProviderError{Code: "ETIMEDOUT", Category: retry.CategoryNetwork}
+	for _, path := range []string{"ordinary", "first generation", "rerun"} {
+		for _, tc := range []struct {
+			name, reason        string
+			cancel, expire      bool
+			prepareErr, wantErr error
+		}{
+			{"success then cancel", "canceled", true, false, nil, context.Canceled},
+			{"error then cancel", "canceled", true, false, errors.New("prepare failed"), context.Canceled},
+			{"success at deadline", "deadline_exceeded", false, true, nil, context.DeadlineExceeded},
+			{"uncertain at deadline", "deadline_exceeded", false, true, uncertain, context.DeadlineExceeded},
+			{"effect timeout before deadline", "terminal_error", false, false, localTimeout, localTimeout},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+				defer cancel()
+				deadline, _ := ctx.Deadline()
+				now := deadline.Add(-time.Nanosecond)
+				call, policy := decisionCall(), decisionPlan()
+				policy.JSONRepair = nil
+				if path == "ordinary" {
+					policy.Rerun = nil
+				}
+				before := 0
+				if path == "rerun" {
+					before = 1
+				}
+				store := &singleEntryCache{}
+				invocation := Invocation{Binding: ResolvedConnection{Connection: planConnection()}, Cache: CacheOptions{Mode: cachekey.ModeCache, Store: store}}
+				executor := &prepareOutcomeExecutor{
+					scriptedExecutor: newScriptedExecutor(t, "fixture", scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: map[string]any{"ok": false}, Accounting: planLedger()}}),
+					onReturn: func(number int) error {
+						if number == before+1 {
+							if tc.cancel {
+								cancel()
+							}
+							if tc.expire {
+								now = deadline
+							}
+							return tc.prepareErr
+						}
+						return nil
+					},
+				}
+				events := captureProgress(&call)
+				record, err := Execute(ctx, executor, call, retry.Config{Policy: policy, Now: func() time.Time { return now }}, invocation)
+				if !errors.Is(err, tc.wantErr) || (tc.prepareErr == uncertain && !errors.Is(err, uncertain)) ||
+					record.StopReason != tc.reason || record.Diagnostics.StopReason != tc.reason {
+					t.Fatalf("error=%v stop=%q diagnostics=%q", err, record.StopReason, record.Diagnostics.StopReason)
+				}
+				if executor.prepares != before+1 || executor.executes != before || len(record.Attempts) != before || store.reads != before || store.writes != 0 ||
+					record.Accounting.Provider.Usage.PromptTokens() != int64(before) {
+					t.Fatalf("prepares=%d dispatches=%d attempts=%d reads=%d writes=%d usage=%+v", executor.prepares, executor.executes, len(record.Attempts), store.reads, store.writes, record.Accounting.Provider.Usage)
+				}
+				observed := events()
+				if path == "first generation" {
+					if len(observed) != 0 {
+						t.Fatalf("unexpected progress before first preparation completed: %+v", observed)
+					}
+				} else if len(observed) == 0 || !observed[len(observed)-1].Terminal || observed[len(observed)-1].StopReason != tc.reason ||
+					observed[len(observed)-1].Stage != stageOriginalGenerate || observed[len(observed)-1].AttemptsUsed != before {
+					t.Fatalf("terminal event disagrees with preparation outcome: %+v", observed)
+				}
+			})
+		}
+	}
+}
+
+func TestRecoveryMissingConfiguredBinding(t *testing.T) {
+	t.Parallel()
+	policy := decisionPlan()
+	policy.JSONRepair.Initial.ConnectionID = "unconfigured"
+	executor := &orderedPlanExecutor{}
+	record, err := Execute(t.Context(), executor, decisionCall(), retry.Config{Policy: policy}, Invocation{Binding: ResolvedConnection{Connection: planConnection()}, Cache: CacheOptions{Mode: cachekey.ModeOff}})
+	var invalid *retry.ValidationError
+	if err == nil || errors.As(err, &invalid) || record.StopReason != "configuration_error" || len(record.Attempts) != 1 || len(executor.dispatches) != 1 {
+		t.Fatalf("server binding error=%v stop=%q attempts=%d dispatches=%d", err, record.StopReason, len(record.Attempts), len(executor.dispatches))
+	}
+}

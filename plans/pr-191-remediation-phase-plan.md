@@ -157,7 +157,7 @@ Goal and lifecycle evidence: REQ-691 and REQ-692. Exercise both ordinary endpoin
   - Unlocks: P01.S02.
 
 - P01.S02 Admit results using the active prepared generation
-  - Action: Share call-type, tool, assistant-text and whole-envelope validation across fresh and cached results. Read the optional eligibility capability on each original/rerun prepared operation. Retain fresh provider refusal classifications. The stock router computes capture eligibility once after selecting search mode. Its single-method accessor is the only information crossing this boundary; it introduces no executor wrapper or alternative implementation. Pass the current prepared branch to admission. A custom executor supplies its own operation, subject to the same recognized protocol, stage, terminal-state and answer rules.
+  - Action: Share call-type, tool, assistant-text and whole-envelope validation across fresh and cached results. Read the optional eligibility capability on each original/rerun prepared operation. Retain fresh provider refusal classifications. The stock router computes capture eligibility once after selecting search mode. Its single-method accessor carries the decision across this boundary. The existing stateful CPA admission wrapper delegates the accessor to its underlying prepared operation. This preserves the decision when dispatch permits are enabled. Pass the current prepared branch to admission. A custom executor supplies its own operation, subject to the same recognized protocol, stage, terminal-state and answer rules.
   - Why now: Input and route oracles distinguish malformed hits from sparse valid envelopes.
   - Files/surfaces: `internal/runtime/{attempt,cache,native_admission,native_response,execute,recovery_execute}.go`, `internal/providers/{router,normalize}.go`.
   - Requirement link: REQ-691, REQ-692.
@@ -569,18 +569,18 @@ Use temporary detached checkouts of `52afa72` and `780c734` only for the affecte
 | P05 | REQ-698 | TEST-011 | `client_cache_test.go` | `go test . -run '^TestCacheReplay$' -count=1` |
 | P05 | REQ-698 | TEST-210 | `internal/testkit/test_tier_policy_test.go` | `make test-fast` |
 
-## 11. Execution log template
+## 11. Execution log
 
 Copy one entry per phase. Use counts and denominators for discrete results. For repeated measurements report sample size, mean ± sample standard deviation and 95% confidence interval. A single observation has no estimated interval.
 
 | Phase | Phase Status (Pending/Done) | Completed Steps | Quantitative Results | Issues/Resolutions | Failed Attempts | Deviations | Lessons Learned | ADR Updates | SHA and evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | P00 | Done | S01–S04 | v3/v4 blank/mismatched identities reject with zero dispatches and writes. Padded identity replays. | Existing reader owns the comparison. | Blank stored version originally triggered a second dispatch. | | | None | TEST-224 and TEST-536/cache_replay passed. v7 fixture SHA-256 starts with `b85a0da6e9ed`. |
-| P01 | Pending | | | | | | | | |
-| P02 | Pending | | | | | | | | |
-| P03 | Pending | | | | | | | | |
-| P04 | Pending | | | | | | | | |
-| P05 | Pending | | | | | | | | |
+| P01 | Done | S01–S06 | Text, tool, structured alias and terminal-state cases pass on fresh and cached results. Joined SSE deltas and typed Go HTTP output match independent expected values. | The existing CPA permit wrapper forwards the router decision. | A sparse tool call streamed the wrong finish reason. Historical aliases produced no text deltas. | Kept normalized Chat’s byte-exact golden. | | None | TEST-224, TEST-403 and TestCPAAdmissionPreservesNativeRoute. |
+| P02 | Done | S01–S06 | Four uniform joins accepted. 5/5 candidate responses of 16,776,511 bytes returned 200 versus 0/5 on 780c734. Both revisions rejected 5/5 responses of 16,777,217 bytes. | Validate call occurrences and strip unverified annotations before publication. | Three joins failed under the old normalizer. | | | None | TEST-536 and EVAL-002. |
+| P03 | Done | S01–S04 | Seven lineage cases cover retry, escalation, rerun and replay. | Bind validated evidence to the attempt entering repair. | The old test expected evidence from a discarded generation. | | | None | TEST-534 and Jina memoization control. |
+| P04 | Done | S01–S06 | Two public capture suites and the owner tests cover real, absent and synthetic evidence. Verified 15 preparation cases plus stock-router HTTP checks. | A required encoding failure preserves the incurred dispatch and writes no cache entry. | A later repair-input limit was labeled configuration_error. | | | None | TEST-016 and TEST-462, including race checks. |
+| P05 | Candidate qualification | S01–S02 | Working-tree cross-revision trial passed 32/32 cases. | Clean-source and hosted results are recorded by SHA on PR 191. | | | | None | EVAL-001, TEST-210. |
 
 ## 12. ADR index
 
@@ -597,4 +597,4 @@ Copy one entry per phase. Use counts and denominators for discrete results. For 
 
 - Nine requirements map to eight defined tests. Each RTM row uses its definition's path and command.
 - Six ordered phases use explicit verification modes, red-before-green pairs and phase-boundary evidence. Existing owner suites supply ongoing coverage. Cross-revision receipts use the same fixture inputs.
-- The evaluations distinguish verified historical behavior, measured costs and future merge gates. Implementation, historical qualification and candidate CI remain pending.
+- The application changes and owner tests are implemented. The final qualification receipt on PR 191 identifies the exact source, historical writer/reader results, local gates and hosted conclusions.

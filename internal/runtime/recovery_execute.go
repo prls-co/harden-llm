@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/prls-co/harden-llm/internal/accounting"
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -45,6 +46,7 @@ type plannedWork struct {
 }
 
 type recoveryPlan struct {
+	now        func() time.Time
 	executor   Executor
 	baseCall   Call
 	invocation Invocation
@@ -65,7 +67,7 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 	}
 	startedAt := config.Now()
 	record.startTiming(ctx, startedAt)
-	plan := recoveryPlan{executor: executor, baseCall: call, invocation: invocation, policy: config.Policy}
+	plan := recoveryPlan{now: config.Now, executor: executor, baseCall: call, invocation: invocation, policy: config.Policy}
 	stages := recoveryStages(config.Policy)
 	var work plannedWork
 	progress := newProgressEmitter(ctx, call, config, &record, startedAt)
@@ -93,14 +95,13 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 	}
 	// A cache hit has the same start event and correlation IDs as a provider run.
 	emit("run.started", 0, false)
-	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call, config.Now); served || err != nil {
+	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, work.call, work.prepared, config.Now); served || err != nil {
 		return record, err
 	}
 	// A generation cache hit is authoritative even if its historical producer
 	// is retired. Validate enabled leaves before the first dispatch on a miss.
 	if err := validateRecoveryTargets(config.Policy); err != nil {
-		record.StopReason = "configuration_error"
-		return record, err
+		return record, &ConfigurationError{Err: err}
 	}
 
 	providerAccumulator := accounting.NewProviderAccumulator()
@@ -116,23 +117,16 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 		})
 		finished := config.Now().UTC()
 		failure = record.accountAttempt(&providerAccumulator, work.binding.Connection, &result, failure)
-		previousOutput := encodeRepairOutput(result.Output)
 		if failure == nil {
-			if work.stage.repair && result.Search == nil {
+			if work.stage.repair {
 				result.Search = branch.search
 			}
-			failure, _ = admitProviderResult(observation.attemptContext, work.binding.Connection, work.target, work.call, result)
-			if failure != nil {
-				record.captureParseFailureResponse(previousOutput)
-			}
+			failure = admitProviderResult(observation.attemptContext, work.binding.Connection, work.target, work.call, &result, work.prepared)
 		}
-		if raw := providerParseOutput(failure); raw != "" {
-			previousOutput = raw
-			record.captureParseFailureResponse(raw)
-		}
-		failure, classification := record.finalizeAttempt(ctx, config, observation, result, failure)
-		semanticParse := classification.Category == retry.CategoryParse && !inferenceUnconfirmed(failure)
 		hasNext := stageIndex+1 < len(stages)
+		needsRepairInput := hasNext && stages[stageIndex+1].repair && attempt < config.Policy.MaxAttempts
+		failure, classification, previousOutput := record.finalizeAttempt(ctx, config, observation, result, failure, attempt, needsRepairInput)
+		semanticParse := classification.Category == retry.CategoryParse && !inferenceUnconfirmed(failure)
 		if semanticParse && hasNext {
 			classification.Retryable = true
 		}
@@ -152,12 +146,6 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 			record.writeCachedResult(ctx, invocation.Cache.Store, call.Observer, result, branch.target, completedBy)
 			return record, nil
 		}
-		// Completed parse or empty responses can carry useful generation evidence.
-		if !work.stage.repair && (semanticParse || classification.Category == retry.CategoryEmpty) &&
-			result.Search != nil && ValidateSearchResult(result.Search) == nil {
-			branch.search = result.Search
-		}
-
 		if !semanticParse && !classification.Retryable {
 			return record, failure
 		}
@@ -178,12 +166,17 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 		if err := executionContextError(ctx, config.Now()); err != nil {
 			return record, executionContextFailure(failure, err)
 		}
+		if !work.stage.repair {
+			branch.search = result.Search
+			if ValidateSearchResult(branch.search) != nil {
+				branch.search = nil
+			}
+		}
 		branch.history = append(branch.history, RepairHistoryEntry{
 			Stage: work.stage.name, Attempt: attempt, Output: previousOutput, ValidationError: boundedError(failure),
 		})
 		next, err := plan.prepare(ctx, stages[stageIndex+1], branch, attempt+1)
 		if err != nil {
-			record.StopReason = "configuration_error"
 			return record, err
 		}
 		stageIndex++
@@ -193,7 +186,7 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 			if err := record.beginBranch(work); err != nil {
 				return record, err
 			}
-			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, call, config.Now); served || err != nil {
+			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, work.call, work.prepared, config.Now); served || err != nil {
 				return record, err
 			}
 		}
@@ -241,7 +234,7 @@ func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branc
 			var ok bool
 			binding, ok = plan.invocation.Connections[target.ConnectionID]
 			if !ok {
-				return plannedWork{}, errors.New("runtime recovery upstream is not configured")
+				return plannedWork{}, &ConfigurationError{Err: errors.New("runtime recovery upstream is not configured")}
 			}
 		}
 		call.ProviderOptions = cloneMap(target.ProviderOptions)
@@ -252,7 +245,7 @@ func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branc
 			call.ModelID = target.ModelID
 		}
 	}
-	prepared, err := prepareOperation(ctx, plan.executor, binding, call)
+	prepared, err := prepareOperation(ctx, plan.executor, binding, call, plan.now)
 	if err != nil {
 		return plannedWork{}, err
 	}
@@ -297,17 +290,6 @@ func triggerAttempt(history []RepairHistoryEntry) int {
 	return history[0].Attempt
 }
 
-func encodeRepairOutput(output any) string {
-	if output == nil {
-		return ""
-	}
-	encoded, err := json.Marshal(output)
-	if err != nil {
-		return ""
-	}
-	return string(encoded)
-}
-
 func boundedError(err error) string {
 	value := strings.ToValidUTF8(err.Error(), "")
 	if len(value) > 8<<10 {
@@ -315,6 +297,13 @@ func boundedError(err error) string {
 	}
 	return value
 }
+
+// ConfigurationError marks a failure in the configured connection or recovery target.
+// Keep the underlying type and message available to existing API error mappers.
+type ConfigurationError struct{ Err error }
+
+func (e *ConfigurationError) Error() string { return e.Err.Error() }
+func (e *ConfigurationError) Unwrap() error { return e.Err }
 
 func stopReasonFor(err error) string {
 	switch {
@@ -333,6 +322,10 @@ func stopReasonFor(err error) string {
 			case "RESPONSE_TOO_LARGE":
 				return "response_limit_exceeded"
 			}
+		}
+		var config *ConfigurationError
+		if errors.As(err, &config) {
+			return "configuration_error"
 		}
 		return "terminal_error"
 	}

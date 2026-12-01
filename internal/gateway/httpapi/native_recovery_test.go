@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	hardenllm "github.com/prls-co/harden-llm"
@@ -165,5 +166,94 @@ func TestNativeRecoveryInteractions(t *testing.T) {
 	}
 	if runs != 500 {
 		t.Fatalf("incomplete finite domain: %d want 500", runs)
+	}
+}
+
+func TestRecoveryPreparationGatewayOutcomes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reason, code                string
+		status, attempts, requests, reads int
+	}{
+		{"large repair input", "repair_input_limit_exceeded", "REPAIR_INPUT_LIMIT", 502, 1, 1, 1},
+		{"static endpoint", "configuration_error", "upstream_error", 502, 0, 0, 0},
+		{"static recovery endpoint", "configuration_error", "upstream_error", 502, 1, 1, 1},
+		{"dispatch TLS", "terminal_error", "TLS_OR_TRANSPORT_CONFIGURATION", 502, 1, 0, 1},
+		{"public missing binding", "", "upstream_error", 502, 0, 0, 0},
+		{"caller option", "", "invalid_request", 400, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			answer := "invalid-json"
+			if tc.name == "large repair input" {
+				answer = strings.Repeat("x", 128<<10)
+			}
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"status":"completed","output_text":%q,"usage":{"input_tokens":4,"output_tokens":3,"total_tokens":7}}`, answer)
+			}))
+			defer upstream.Close()
+			opts := contractClientOptions(upstream)
+			cache := &countedContractCache{projectionCache: projectionCache{records: make(map[string]hardenllm.CacheRecord)}}
+			opts.Cache = cache
+			policy := hardenllm.RecoveryPolicy{MaxAttempts: 2, RetryOn: []hardenllm.RecoveryCategory{}, JSONRepair: &hardenllm.JSONRepairPlan{Initial: hardenllm.RecoveryTarget{Source: "generation"}}}
+			var capture hardenllm.DiagnosticCapture
+			input := hardenllm.Request{ModelID: "test", CallType: hardenllm.CallTypeStructured, Messages: []hardenllm.Message{{Role: "user", Content: json.RawMessage(`"give answer"`)}}, Schema: json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`), CacheMode: hardenllm.CacheModeCache, CaptureDiagnostics: func(c hardenllm.DiagnosticCapture) { capture = c }}
+			switch tc.name {
+			case "static endpoint", "static recovery endpoint":
+				opts.EndpointPolicy.AllowedHosts = []string{"127.0.0.1"}
+				if tc.name == "static endpoint" {
+					opts.Connections[0].BaseURL = "https://unconfigured.invalid"
+				} else {
+					second := opts.Connections[0]
+					second.ID, second.BaseURL = "second", "https://unconfigured.invalid"
+					opts.Connections = append(opts.Connections, second)
+					policy.JSONRepair.Initial = hardenllm.RecoveryTarget{Source: "model", ModelID: "repair", ConnectionID: second.ID}
+				}
+			case "dispatch TLS":
+				opts.EndpointPolicy.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: x509.NewCertPool()}
+			case "public missing binding":
+				policy.JSONRepair.Initial = hardenllm.RecoveryTarget{Source: "model", ModelID: "repair", ConnectionID: "absent"}
+			case "caller option":
+				policy.JSONRepair.Initial = hardenllm.RecoveryTarget{Source: "unknown"}
+			}
+			input.RecoveryPolicy = policy
+			client, err := stateful.NewClient(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.Call(t.Context(), input)
+			if err == nil {
+				t.Fatal("expected call error")
+			}
+			w := httptest.NewRecorder()
+			(&API{}).writeCallError(w, err, result, true)
+			var problem struct {
+				Error  openAIError
+				Harden struct {
+					Diagnostics hardenllm.Diagnostics
+				}
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &problem); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != tc.status || problem.Error.Code != tc.code || problem.Harden.Diagnostics.StopReason != tc.reason ||
+				result.Diagnostics.StopReason != tc.reason || result.Diagnostics.AttemptsUsed != tc.attempts ||
+				int(calls.Load()) != tc.requests || cache.reads != tc.reads || cache.writes != 0 {
+				t.Fatalf("status=%d code=%q stops=%q/%q attempts=%d requests=%d cache=%d/%d err=%v",
+					w.Code, problem.Error.Code, problem.Harden.Diagnostics.StopReason, result.Diagnostics.StopReason,
+					result.Diagnostics.AttemptsUsed, calls.Load(), cache.reads, cache.writes, err)
+			}
+			if tc.reason != "" && (capture.Trace.StopReason != tc.reason || capture.Trace.Status != "failure" || len(capture.Trace.Attempts) != tc.attempts) {
+				t.Fatalf("capture status=%q reason=%q attempts=%d capture error=%q", capture.Trace.Status, capture.Trace.StopReason, len(capture.Trace.Attempts), capture.ErrorCode)
+			}
+			if tc.name == "caller option" && problem.Error.Param != "recoveryPolicy.jsonRepair.initial" {
+				t.Errorf("caller field=%v", problem.Error.Param)
+			}
+			if tc.requests == 1 && result.Accounting.Provider.Usage.PromptTokens != 4 {
+				t.Errorf("missing incurred usage: %+v", result.Accounting.Provider.Usage)
+			}
+		})
 	}
 }

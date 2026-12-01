@@ -95,16 +95,16 @@ func TestNativeSearchProjectionVersion(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, provider, protocol, incoming, choice, want string
-		search, capability                               bool
+		search, capability, retainNative                 bool
 	}{
-		{"responses-native-search", "openai", "responses", "responses", "", "v8-native-search", true, true},
-		{"responses-no-search", "openai", "responses", "responses", "", "v7-native", false, true},
-		{"tool-choice-none", "openai", "responses", "responses", "none", "v7-native", true, true},
-		{"fallback", "openai", "responses", "responses", "", "v7-native", true, false},
-		{"chat", "fixture", "chat-completions", "chat-completions", "", "v7-native", false, false},
-		{"translated-chat", "openai", "responses", "chat-completions", "", "v6", true, true},
-		{"reference", "openai", "responses", "", "", "v6", true, true},
-		{"perplexity-agent", "perplexity", "responses", "responses", "", "v6", true, true},
+		{"responses-native-search", "openai", "responses", "responses", "", "v8-native-search", true, true, true},
+		{"responses-no-search", "openai", "responses", "responses", "", "v7-native", false, true, true},
+		{"tool-choice-none", "openai", "responses", "responses", "none", "v7-native", true, true, true},
+		{"fallback", "openai", "responses", "responses", "", "v7-native", true, false, false},
+		{"chat", "fixture", "chat-completions", "chat-completions", "", "v7-native", false, false, true},
+		{"translated-chat", "openai", "responses", "chat-completions", "", "v6", true, true, false},
+		{"reference", "openai", "responses", "", "", "v6", true, true, false},
+		{"perplexity-agent", "perplexity", "responses", "responses", "", "v6", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := runtime.Connection{ID: "id", Provider: tc.provider, APIInferenceType: tc.protocol,
@@ -114,6 +114,9 @@ func TestNativeSearchProjectionVersion(t *testing.T) {
 			op, err := router.Prepare(t.Context(), conn, runtime.Credential{APIKey: "synthetic"}, call)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if got := op.Opaque.(preparedRequest).PermitsNativeResponse(); got != tc.retainNative {
+				t.Fatalf("native retention=%v, want %v", got, tc.retainNative)
 			}
 			if got := op.Operation.ResponseProjection.Version; got != tc.want {
 				t.Fatalf("want %s got %s", tc.want, got)

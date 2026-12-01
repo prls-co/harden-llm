@@ -38,10 +38,6 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 		if item["type"] == "web_search_call" {
 			result.Executed = result.Executed || item["status"] == "completed"
 			a := objectValue(item["action"])
-			call := runtime.SearchCall{ID: stringValue(item["id"]), Status: stringValue(item["status"])}
-			if item["action"] != nil {
-				call.Action = &runtime.SearchAction{Type: stringValue(a["type"]), Query: stringValue(a["query"]), URL: stringValue(a["url"]), Pattern: stringValue(a["pattern"])}
-			}
 			var sources []runtime.SearchSource
 			for _, source := range e.array(a["sources"]) {
 				s := objectValue(source)
@@ -54,7 +50,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				}
 				sources = append(sources, runtime.SearchSource{URL: stringValue(s["url"]), Title: stringValue(s["title"])})
 			}
-			e.addCall(call, sources)
+			e.addCall(runtime.NativeSearchCall(item), sources)
 		}
 		if item["type"] == "search_results" {
 			result.Executed = true
@@ -63,9 +59,16 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				e.addSource(stringValue(s["url"]), stringValue(s["title"]))
 			}
 		}
+		if kind := item["type"]; kind != nil && kind != "message" {
+			continue
+		}
 		for _, content := range arrayValue(item["content"]) {
 			part := objectValue(content)
-			firstText := !citationTextSeen && i == finalIndex && strings.TrimSpace(stringValue(part["text"])) != ""
+			if !runtime.IsResponseTextPart(part) {
+				continue
+			}
+			text, _ := runtime.ResponsePartText(part)
+			firstText := !citationTextSeen && i == finalIndex && strings.TrimSpace(text) != ""
 			for _, annotation := range e.array(part["annotations"]) {
 				a := objectValue(annotation)
 				if a["type"] != "url_citation" {
@@ -76,7 +79,7 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				if !e.addSource(url, title) {
 					continue
 				}
-				if !firstText || stringValue(part["text"]) != assistantText {
+				if !firstText || text != assistantText {
 					e.warn(runtime.SearchWarningCitationTextUnavailable)
 					continue
 				}

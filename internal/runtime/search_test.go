@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -105,16 +107,30 @@ func TestSearchProvenanceValidation(t *testing.T) {
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-244 TEST-534
 func TestRecoverySearchEvidenceStaysOnItsGenerationBranch(t *testing.T) {
 	t.Parallel()
-	parseFailure := &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "invalid JSON"}
+	evidence := func(name string) *SearchResult {
+		s := nativeSearchFixture(SearchSource{URL: "https://example.test/" + name, Title: name})
+		s.Executed = true
+		return s
+	}
+	a, b, c := evidence("discarded"), evidence("trigger"), evidence("repair")
+	const rejected = `{"ok":false}`
+	b.CitationTextSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(rejected)))
+	b.Citations = []SearchCitation{{URL: b.Sources[0].URL, StartIndex: 2, EndIndex: 4}}
+	invalid := nativeSearchFixture()
+	invalid.Sources = nil
+	parseFailure := &retry.ProviderError{Category: retry.CategoryParse, RawResponse: rejected}
 	for _, tc := range []struct {
-		name                                      string
-		rerun, invalid, schemaFailure, emptyFirst bool
+		name                                       string
+		trigger, final, want                       *SearchResult
+		retryEmpty, schemaFailure, escalate, rerun bool
 	}{
-		{name: "original evidence follows its repair"},
-		{name: "schema rejection keeps valid search evidence", schemaFailure: true},
-		{name: "completed empty generation keeps evidence for its later repair", emptyFirst: true},
-		{name: "fresh rerun does not inherit original evidence", rerun: true},
-		{name: "repair drops rejected search evidence", invalid: true},
+		{name: "original generation evidence", trigger: b, want: b},
+		{name: "schema rejection preserves generation evidence", trigger: b, want: b, schemaFailure: true},
+		{name: "discarded empty then absent", retryEmpty: true},
+		{name: "discarded empty then invalid", trigger: invalid, final: c, retryEmpty: true},
+		{name: "discarded empty then valid", trigger: b, final: c, want: b, retryEmpty: true},
+		{name: "repair escalation retains the triggering generation", trigger: b, final: c, want: b, retryEmpty: true, escalate: true},
+		{name: "fresh rerun owns its result", trigger: b, final: c, want: c, rerun: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call, policy := decisionCall(), decisionPlan()
@@ -122,52 +138,50 @@ func TestRecoverySearchEvidenceStaysOnItsGenerationBranch(t *testing.T) {
 			if tc.rerun {
 				policy.JSONRepair = nil
 			}
-			search := nativeSearchFixture(SearchSource{URL: "https://example.test/original", Title: "Original"})
-			search.Executed = true
-			first := scriptedAttempt{result: ProviderResult{Search: search, ProviderDispatched: true}, err: parseFailure}
-			if tc.invalid {
-				search.Sources = nil
+			step := func(search *SearchResult, output any, err error) scriptedAttempt {
+				return scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: planLedger(), Output: output, Search: search}, err: err}
 			}
-			if tc.schemaFailure {
-				first.err = nil
-				first.result.Output = map[string]any{"ok": false}
-			}
-			steps := []scriptedAttempt{first, {result: ProviderResult{
-				ProviderDispatched: true, Output: map[string]any{"ok": true},
-			}}}
-			if tc.emptyFirst {
+			var steps []scriptedAttempt
+			if tc.retryEmpty {
 				policy.RetryOn = []retry.Category{retry.CategoryEmpty}
-				steps = append([]scriptedAttempt{{
-					result: ProviderResult{Search: search, ProviderDispatched: true},
-					err:    &retry.ProviderError{Category: retry.CategoryEmpty},
-				}}, steps...)
-				steps[1].result.Search = nil
+				steps = append(steps, step(a, nil, &retry.ProviderError{Category: retry.CategoryEmpty}))
 			}
+			triggerAttempt := len(steps) + 1
+			trigger := step(tc.trigger, nil, parseFailure)
+			if tc.schemaFailure {
+				trigger = step(tc.trigger, map[string]any{"ok": false}, nil)
+				trigger.result.AssistantText = rejected
+			}
+			steps = append(steps, trigger)
+			if tc.escalate {
+				steps = append(steps, step(c, nil, parseFailure))
+			}
+			steps = append(steps, step(tc.final, map[string]any{"ok": true}, nil))
 			cache := &singleEntryCache{}
 			executor := newScriptedExecutor(t, "v1", steps...)
 			config := retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}
-			invocation := Invocation{
-				Binding: ResolvedConnection{Connection: planConnection()},
-				Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache},
-			}
+			invocation := Invocation{Binding: ResolvedConnection{Connection: planConnection()}, Cache: CacheOptions{Store: cache, Mode: cachekey.ModeCache}}
 			fresh, err := Execute(t.Context(), executor, call, config, invocation)
-			want := search
-			if tc.invalid || tc.rerun {
-				want = nil
-			}
 			if err != nil || executor.executes != len(steps) || cache.writes != 1 ||
-				!reflect.DeepEqual(fresh.Search, want) || !reflect.DeepEqual(cache.record.Search, want) {
-				t.Fatalf("search=%+v cached=%+v dispatches=%d writes=%d error=%v", fresh.Search, cache.record.Search, executor.executes, cache.writes, err)
+				fresh.Accounting.Provider.Usage.TotalTokens() != int64(2*len(steps)) ||
+				!reflect.DeepEqual(fresh.Search, tc.want) || !reflect.DeepEqual(cache.record.Search, tc.want) {
+				t.Fatalf("search=%+v cached=%+v dispatches=%d writes=%d tokens=%d error=%v", fresh.Search, cache.record.Search, executor.executes, cache.writes, fresh.Accounting.Provider.Usage.TotalTokens(), err)
+			}
+			for _, attempt := range fresh.Attempts {
+				if attempt.Repair && (len(attempt.InputAttempts) == 0 || attempt.InputAttempts[0] != triggerAttempt || attempt.TriggerAttempt != triggerAttempt) {
+					t.Fatalf("repair %d inputs=%v trigger=%d, want generation attempt %d", attempt.Number, attempt.InputAttempts, attempt.TriggerAttempt, triggerAttempt)
+				}
 			}
 
 			cache.found = true
 			var replaySteps []scriptedAttempt
 			if tc.rerun {
+				// The original branch misses. The independently keyed rerun hits.
 				replaySteps = steps[:1]
 			}
 			replayer := newScriptedExecutor(t, "v1", replaySteps...)
 			replay, err := Execute(t.Context(), replayer, call, config, invocation)
-			if err != nil || !replay.Cache.Served || !reflect.DeepEqual(replay.Search, want) || replayer.executes != len(replaySteps) {
+			if err != nil || !replay.Cache.Served || !reflect.DeepEqual(replay.Search, tc.want) || replayer.executes != len(replaySteps) || cache.writes != 1 {
 				t.Fatalf("replay search=%+v cache=%+v dispatches=%d err=%v", replay.Search, replay.Cache, replayer.executes, err)
 			}
 		})
