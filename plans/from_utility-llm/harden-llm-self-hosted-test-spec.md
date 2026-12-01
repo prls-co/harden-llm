@@ -195,6 +195,7 @@ runtime contract or the meaning of `make verify`.
 - Assertions:
   - Every `TEST-###` referenced by the plan is defined once in this specification.
   - Every test allocated to a completed phase appears in at least one target test file.
+  - Go package discovery excludes `testdata` and directories starting with `.` or `_`. Archived Go fixtures in those directories do not count toward executable coverage.
   - Completion of P07 requires every defined test ID to appear in the target test tree.
   - No alternate test-ID prefix exists.
   - Duplicate test IDs are rejected.
@@ -825,6 +826,8 @@ runtime contract or the meaning of `make verify`.
 - T5, browser-free: dedicated preview tunnel/router, isolated application/data
   services, healthy exact image identity, public HTTP readiness and initial
   authenticated API checks; feature cleanup leaves dev/production untouched.
+- The loopback HTTP control returns a healthy liveness response and a valid
+  Portal redirect alongside a 503 readiness response. Preview acceptance must fail.
 - Implementation: `scripts/test/preview_policy_test.mjs`,
   `scripts/preview-policy.mjs`, `scripts/preview-event.mjs`, and
   `scripts/preview-environment.mjs`.

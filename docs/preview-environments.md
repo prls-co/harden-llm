@@ -80,8 +80,9 @@ workflow finishes:
 
 ```sh
 systemctl --user start github-actions-harden-llm-preview.service
-systemctl --user status github-actions-harden-llm-preview.service
-# After the trusted preview workflow has finished:
+gh api repos/prls-co/harden-llm/actions/runners \
+  --jq '.runners[] | select(.name == "harden-llm-preview") | {status, busy}'
+# Once the deployment workflow has finished and the runner is idle:
 systemctl --user stop github-actions-harden-llm-preview.service
 ```
 
@@ -90,6 +91,15 @@ offline. Host setup preserves an already-running runner but disables automatic
 startup. Production deployment does not start this runner or stopped preview
 applications. The persistent dev URL does not imply that its containers are
 currently running.
+
+For a `dev` fast-forward, confirm the existing runner is online, then push the
+verified commit. Follow the fast CI run and the subsequent branch-environment
+workflow. GitHub records the deployed SHA and environment URL under Deployments.
+On the host, compare the gateway and web image IDs with `components` in
+`~/.local/share/harden-llm-previews/environments/dev/state.json`. Each
+component records the source of its own image. A docs-only reconciliation can
+advance the deployed branch SHA while reusing both images. Verify public
+`/healthz`, `/readyz` and the Portal login redirect before stopping the runner.
 
 The current preview topology uses conservative per-service CPU and memory
 limits and separate PostgreSQL volumes. Keep those boundaries until measured

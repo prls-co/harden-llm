@@ -48,8 +48,14 @@ func TestTraceability(t *testing.T) {
 	}
 
 	targetIDs := make(map[string]bool)
-	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(path, "_test.go") || strings.Contains(filepath.ToSlash(path), "/.codex/") {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
+			return filepath.SkipDir
+		}
+		if entry.IsDir() || !strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		contents, readErr := os.ReadFile(path)
@@ -74,6 +80,9 @@ func TestTraceability(t *testing.T) {
 		}
 		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	phaseIDs := map[string][]string{
 		"P00": {"TEST-001", "TEST-002", "TEST-003", "TEST-004", "TEST-005"},

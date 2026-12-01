@@ -172,12 +172,14 @@ test("preview control files and image reuse are idempotent", async () => {
   } finally { await rm(root, { recursive: true }); }
 });
 
-test("preview health follows the configured Portal login redirect", async () => {
+test("preview acceptance requires gateway readiness and the configured Portal login redirect", async () => {
   let origin;
   let destination;
+  let readiness = 200;
   let portal = "https://portal.example.test";
   const server = createServer((request, response) => {
-    if (["/healthz", "/readyz"].includes(request.url)) { response.writeHead(200).end(); return; }
+    if (request.url === "/healthz") { response.writeHead(200).end(); return; }
+    if (request.url === "/readyz") { response.writeHead(readiness).end(); return; }
     if (request.url === "/") {
       response.writeHead(302, { location: `${portal}/login?return_to=${encodeURIComponent(destination ?? `${origin}/`)}` }).end();
       return;
@@ -188,6 +190,9 @@ test("preview health follows the configured Portal login redirect", async () => 
   origin = `http://127.0.0.1:${server.address().port}`;
   try {
     assert.deepEqual(await healthCheck(origin, 50, portal), [200, 200, 302]);
+    readiness = 503;
+    await assert.rejects(healthCheck(origin, 50, portal), /did not become ready/);
+    readiness = 200;
     portal = "https://wrong.example.test";
     await assert.rejects(healthCheck(origin, 50, "https://portal.example.test"), /did not become ready/);
     portal = "https://portal.example.test";
