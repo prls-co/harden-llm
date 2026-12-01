@@ -88,14 +88,11 @@ accept saved answers when using `cache` and select `refresh` or `off` when they
 want new execution. There is no separate search freshness check or cache-age
 setting. The existing generic cache expiration still applies.
 
-The additional reference search fields require updating and deploying all
-consumers that decode reference runs with `httpclient` before deploying the
-updated gateway. The frontend and its schema deploy with the gateway.
-
-The [2026-11-11 client audit](../plans/evidence/harden-llm/web-search-parity/2026-11-11-main-client-closeout.md)
-records deployed reference-client upgrades and separate downstream model-default
-follow-ups. Each ordinary API caller still supplies its model; the reference
-workspace default does not rewrite consumer configuration.
+The November 11 release added reference search fields and required strict
+`httpclient` decoders to upgrade with that schema. The
+[client audit](../plans/evidence/harden-llm/web-search-parity/2026-11-11-main-client-closeout.md)
+records those deployments. Versions `v0.2.0` and `v0.2.1` use the same OpenAPI
+schema. Ordinary API callers continue to select their own model.
 
 ## Optional hardening fields
 
@@ -200,7 +197,13 @@ result, err := client.Call(ctx, hardenllm.Request{
 })
 ```
 
-Install the tagged Go module with `go get github.com/prls-co/harden-llm@v0.2.0`.
+Install the tagged Go module with `go get github.com/prls-co/harden-llm@v0.2.1`.
+
+Read web citations from `Result.Search`. For a repaired answer, this field carries
+validated evidence from the generation that supplied the repair input. Older
+cached repairs may lack that attribution. Select `refresh` when you need a new
+answer with verifiable citations. A cache integrity error returns to the caller
+without starting inference.
 
 Import `github.com/prls-co/harden-llm` as `hardenllm` and
 `github.com/prls-co/harden-llm/stateful`. Libraries do not read `.env`.

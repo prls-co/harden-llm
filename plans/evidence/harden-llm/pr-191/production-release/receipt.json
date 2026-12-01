@@ -1,0 +1,163 @@
+{
+  "version": "v0.2.1",
+  "branch": "main",
+  "source": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+  "verifiedAt": "2026-12-01T08:27:18.113571+00:00",
+  "pullRequest": {
+    "url": "https://github.com/prls-co/harden-llm/pull/191",
+    "mergedAt": "2026-12-01T07:52:22Z",
+    "head": "082d846e18f0f0f5cbba26cd33dc24a75dc8c91a"
+  },
+  "certification": {
+    "mainChecks": [
+      {
+        "name": "Harden-LLM test hierarchy",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/46601963474",
+        "conclusion": "success",
+        "headSha": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01"
+      },
+      {
+        "name": "Push on main",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/46601962316",
+        "conclusion": "success",
+        "headSha": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01"
+      }
+    ],
+    "releaseRun": "https://github.com/prls-co/harden-llm/actions/runs/46601988418/attempts/1",
+    "artifact": {
+      "id": 15466231451,
+      "name": "harden-llm-runner-reports-46601988418-1-release",
+      "digest": "sha256:322c9fbf589088603582c23c2e977063e228506719d40995f2614107fa3aa51e",
+      "size_in_bytes": 19644
+    },
+    "artifactDigestVerified": true,
+    "reports": [
+      {
+        "selector": "go-integration",
+        "taskCount": 1,
+        "sha256": "b5576fed70fa770a48b7f6e29489d0a556ec59980ccc3b5cec07f586953595b1",
+        "accepted": true
+      },
+      {
+        "selector": "go-integration-race",
+        "taskCount": 1,
+        "sha256": "682003a88ac6b32d4bdb9f211d467d6bbeb93de6a5d4c1dbbc202e9edbfbe5e8",
+        "accepted": true
+      },
+      {
+        "selector": "release",
+        "taskCount": 30,
+        "sha256": "266caca5fa41f44ec714a8968711793e12d8cbfd0fce7a3144ca2144ca1d21b0",
+        "accepted": true
+      }
+    ],
+    "cacheCompatibility": {
+      "cases": 35,
+      "deliveryObservations": 105,
+      "record": "https://github.com/prls-co/harden-llm/pull/191#issuecomment-7301403136"
+    }
+  },
+  "production": {
+    "url": "https://harden-llm.prls.co",
+    "previousGatewaySource": "4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+    "previousGatewayImage": "sha256:9b3390072de959e218e59b70d4d3fd8854d939540e0f824a3138d1e9770a4eed",
+    "components": {
+      "harden-llm-gateway": {
+        "containerId": "7ed6f3acacc9ce3b11ac29dfb7c796ea1dd919f6875a893e7cb72a52564db304",
+        "image": "sha256:c72a08162d9beffcd5014110dec7a258fb73b080e8ebc1ea48bdc864f0d4c4e9",
+        "tag": "harden-llm-gateway:release-c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+        "startedAt": "2026-12-01T08:24:58.319947698Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "source": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+        "binaryVersion": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01"
+      },
+      "harden-llm-batch-worker": {
+        "containerId": "401331d3834916387bf3e7da86925bf4dce5f993e3e835e994ce794e46e6fb3f",
+        "image": "sha256:c72a08162d9beffcd5014110dec7a258fb73b080e8ebc1ea48bdc864f0d4c4e9",
+        "tag": "harden-llm-gateway:release-c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+        "startedAt": "2026-12-01T08:24:54.494160786Z",
+        "status": "running",
+        "health": null,
+        "restarts": 0,
+        "source": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+        "binaryVersion": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01"
+      },
+      "harden-llm-web": {
+        "containerId": "fe44edbe294e7dbb40cad73cf6fac8732154c5321a4200248198e0c0b658b154",
+        "image": "sha256:11f26505e22d01eba483ae3628d3ca12d3956a2ad8e484d0c3de48197d514c2e",
+        "tag": "harden-llm-web:release-4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+        "startedAt": "2026-11-24T18:10:02.623897405Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "source": "4cdb11c3fcabf22a2d902ae55a36514d63138f63"
+      }
+    },
+    "controllerEquivalent": {
+      "gatewayAndWorker": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+      "web": "4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+      "supportServices": 5
+    },
+    "retainedSupportContainers": [
+      "otel-collector",
+      "loki",
+      "prometheus",
+      "tempo",
+      "grafana"
+    ],
+    "worker": {
+      "pollers": {
+        "workflow": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "workflow"
+        },
+        "control": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "activity"
+        },
+        "provider": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "activity"
+        }
+      },
+      "generation": 2,
+      "status": "v2_ready",
+      "outstanding": 0
+    },
+    "http": "TEST-435 passed before and after rollout",
+    "inferenceCallsDuringAcceptance": 0,
+    "browserLayoutChecked": false
+  },
+  "publication": {
+    "tag": "v0.2.1",
+    "url": "https://github.com/prls-co/harden-llm/releases/tag/v0.2.1",
+    "publishedAt": "2026-12-01T08:25:30Z",
+    "module": {
+      "source": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+      "version": "v0.2.1",
+      "module": "github.com/prls-co/harden-llm",
+      "goProxyLatest": "v0.2.1",
+      "registryOrigin": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+      "sum": "h1:2D9nrd+bETKMLzWKn+qXYUrZC/2Q+PeEgy7NpyFPU6U=",
+      "goModSum": "h1:KRN9tw2adFQ+BrhOTF8gISe9gS1bsfIUyuO6UnvhUBQ=",
+      "sumdbRecord": 72578897,
+      "zipSHA256": "580ad69fa3c8dd847cc0c402c8a7d6afca58a33791ffd6da66e807a2ae116892",
+      "zipBytes": 4836110,
+      "installedConsumerContract": "accepted Responses reasoning summary and cached function declaration",
+      "freshInstall": "github.com/prls-co/harden-llm/cmd/harden-llm-gateway",
+      "installedBuildInfo": {
+        "Path": "github.com/prls-co/harden-llm",
+        "Version": "v0.2.1",
+        "Sum": "h1:2D9nrd+bETKMLzWKn+qXYUrZC/2Q+PeEgy7NpyFPU6U="
+      },
+      "versionCommand": "dev",
+      "checksumsVerified": true,
+      "nativeRegressionFromDownloadedModule": true
+    }
+  }
+}

@@ -4,7 +4,7 @@
 - Owners: Go runtime maintainer for admission and recovery, provider maintainer for wire normalization, gateway maintainer for delivery, PR maintainer for compatibility qualification.
 - Configuration: `fix/runtime-review-batch`; base `52afa72`, reviewed application `780c734`, RCA `584d0f9`. Phase receipts are recorded in §11.
 
-Hold merge until native answers, cache replay, search evidence and repair diagnostics pass the same public contracts on the candidate SHA. Eight review points refine nine findings. This plan specifies their implementation, the expected historical exceptions and the conditions for merge. The [line-level RCA](pr-191-admission-and-recovery-remediation-plan.md) retains source anchors and baseline observations.
+The merge criteria covered native answers, cache replay, search evidence and repair diagnostics on the candidate SHA. Eight review points refined nine findings. Section 11 records the results and expected historical exceptions. The [line-level RCA](pr-191-admission-and-recovery-remediation-plan.md) retains source anchors and baseline observations.
 
 ## 2. Design consensus and trade-offs
 
@@ -598,3 +598,4 @@ Copy one entry per phase. Use counts and denominators for discrete results. For 
 - Nine requirements map to eight defined tests. Each RTM row uses its definition's path and command.
 - Six ordered phases use explicit verification modes, red-before-green pairs and phase-boundary evidence. Existing owner suites supply ongoing coverage. Cross-revision receipts use the same fixture inputs.
 - The application changes and owner tests are implemented. At `a49bb79`, the clean checkout passed `make test-fast` (10/10), `make test-race`, `make lint` and `git diff HEAD --check`. The only change after the historical application receipt at `215f704` was the test scheduling dependency and its plan entry. Both hosted fast jobs and CodeQL passed. [Push fast checks]( https://github.com/prls-co/harden-llm/actions/runs/46580779180 ) · [PR fast checks]( https://github.com/prls-co/harden-llm/actions/runs/46580785677 ) · [CodeQL]( https://github.com/prls-co/harden-llm/runs/142414678392 )
+- PR #191 merged into `main` at `c43f467`. The gateway and worker deployed from that commit as `v0.2.1`. [Release certification and production evidence](../docs/release-certification.md#2026-12-01-runtime-admission-cache-replay-and-repair-citations)

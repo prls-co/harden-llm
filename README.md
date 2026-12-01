@@ -22,11 +22,9 @@ optional evidence cannot be represented, `search.incomplete` and finite
 `search.warnings` reasons retain the valid answer; consumers decide whether that
 evidence is sufficient. See [the citation contract](docs/adr/ADR-HLLM-036-search-citation-evidence.md).
 
-For repaired answers, `Result.Search` carries the validated evidence from the
-generation that supplied the repair input. Direct Go callers should use this
-field for web citations. Older cached repairs can lack the attempt information
-needed to verify their citations. An explicit refresh produces a new answer
-with its own evidence. A cache integrity error never triggers inference.
+Go callers can find validated web citations in `Result.Search`. The
+[Go library guide](docs/api-and-library.md#go-library) explains how repairs
+and cache hits affect that evidence.
 
 ## Repository map
 
