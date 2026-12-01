@@ -2,7 +2,7 @@
 
 ## 1. Merge decision and evidence
 
-Hold the merge. The reviewed plan revision is `a1ee797`, with application code at `780c734` and base `52afa72`. Hosted fast checks and CodeQL passed on `780c734`. The two original reviews raised nine findings. The plan review raised eight points about the proposed fixes. The line references below identify the code reviewed at `a1ee797`. The changes and merge gates are prospective. [First four findings]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7258822340 ) · [Five follow-up findings]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7259032840 ) · [Eight-point plan review]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7260281119 )
+PR #191 was held at review and subsequently released as `v0.2.1`. The [phase closeout](pr-191-remediation-phase-plan.md#111-deviations-from-the-approved-plan) records what shipped and where execution differed. The reviewed plan revision is `a1ee797`, with application code at `780c734` and base `52afa72`. Hosted fast checks and CodeQL passed on `780c734`. The two original reviews raised nine findings. The plan review raised eight points about the proposed fixes. The line references below identify the code reviewed at `a1ee797`. Sections 2–6 retain the proposals and merge gates as reviewed. [First four findings]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7258822340 ) · [Five follow-up findings]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7259032840 ) · [Eight-point plan review]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7260281119 )
 
 **Recommendation.** Use the same read-only admission checks for fresh execution and cache replay. Fill HTTP compatibility fields once per delivery. Keep validated search evidence authoritative for Go and HTTP callers. Bind repair inputs, search evidence and diagnostic artifacts to the attempt that supplied them. The main compatibility risk is older native cache records. Section 5 specifies which rows replay, which fail integrity, and which already require a cold call.
 
@@ -148,7 +148,7 @@ Use the existing Go projection cases for representative multipart and near-limit
 
 ## 6. Confidence and decision to merge
 
-| Plan review points | Confidence in cause and proposed repair | Remaining evidence needed for merge |
+| Plan review points | Confidence in cause and proposed repair | Evidence requested at review |
 | --- | --- | --- |
 | 1–3. Alias delivery, accepted types and route eligibility | High in the causes and the ownership decisions. Medium-high for historical/injected-executor compatibility. | Run sparse and multipart real-writer controls, content-only and tool-bearing cases, original/rerun eligibility and buffered/streamed finish reason on the candidate. |
 | 4. Search aggregate | High for the four specified joins and single-message exception. Full-path allocation savings and provider separator frequency remain unmeasured. | Verify the separator matrix, selected text, Unicode offsets and matched near-limit cases on the combined scan. |
@@ -156,4 +156,4 @@ Use the existing Go projection cases for representative multipart and near-limit
 | 6. Cache version and evidence lineage | High for stored identity and future attempt ownership. Historical evidence lacking attempt identity cannot be qualified retrospectively. | Exercise blank/padded/v3 decisions and A/B/C ownership through escalation, Jina, rerun and replay. Record the old custom-executor limitation. |
 | 7–8. Parse artifacts and preparation | High in attempt attribution, error precedence and boundary ownership. | Run ordinary and planned calls with the public capture callback, assert actual artifact IDs/redaction, and verify error/HTTP/diagnostic agreement with incurred costs. |
 
-Recommend merge when the supported writer/reader pairs, public delivery comparisons and attempt-ownership tests all pass on the final code SHA, and hosted fast checks and CodeQL complete. Production impact, publication and deployment are separate decisions.
+The historical matrix, public delivery comparisons and attempt-ownership tests passed. Hosted fast checks and CodeQL passed before merge. The subsequent release decision and production verification are recorded in the [release receipt](evidence/harden-llm/pr-191/production-release/receipt.json).

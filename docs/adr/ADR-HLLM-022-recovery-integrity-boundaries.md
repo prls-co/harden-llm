@@ -81,6 +81,10 @@ migrated schema; deployment must use one evaluated checkpoint. Generated output
 and search evidence remain potentially sensitive result data and continue to
 use existing redaction and owner isolation.
 
+### PR 191 stored identity and replay
+
+Compare the stored operation hash and trimmed version with the prepared operation before applying schema-version handling. A blank stored version fails integrity, including on a v3 row. Valid v3 identity retains its cold-read behavior. A matching producer can establish provenance for a historical normalized result. Retaining a native body additionally requires an eligible producing stage and protocol. Integrity rejection incurs zero inference and cache writes. [Replay and rollback cases](../../plans/pr-191-remediation-phase-plan.md#8-data-contract-and-historical-compatibility)
+
 ## 4. Verification and rollback
 
 TEST-223 and TEST-225 cover transport precedence and nested timeout ownership

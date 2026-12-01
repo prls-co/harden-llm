@@ -1,6 +1,6 @@
 # 1. Harden-LLM PR 191 implementation and verification plan
 
-- Document ID: PLAN-HLLM-191-PHASES. Version 1.2. Date 2026-11-30.
+- Document ID: PLAN-HLLM-191-PHASES. Version 1.3. Closed 2026-12-01.
 - Owners: Go runtime maintainer for admission and recovery, provider maintainer for wire normalization, gateway maintainer for delivery, PR maintainer for compatibility qualification.
 - Configuration: `fix/runtime-review-batch`; base `52afa72`, reviewed application `780c734`, RCA `584d0f9`. Phase receipts are recorded in §11.
 
@@ -582,6 +582,20 @@ Copy one entry per phase. Use counts and denominators for discrete results. For 
 | P04 | Done | S01–S06 | Two public capture suites and the owner tests cover real, absent and synthetic evidence. Verified 15 preparation cases plus stock-router HTTP checks. | A required encoding failure preserves the incurred dispatch and writes no cache entry. | A later repair-input limit was labeled configuration_error. | | | None | TEST-016 and TEST-462, including race checks. |
 | P05 | Done | S01–S02 | 35/35 cases, 105 Go/HTTP/SSE observations at `215f704`. All 24 shared-key hits and three integrity rejections had zero dispatches or writes. Seven fresh writes and one expected v7→v8 cold write. | Both hosted fast jobs timed out at 180 s in runner-contracts while it compiled Go cases concurrently with Go unit, parity and static tasks. Running it after go-unit passed in 37.3 seconds in hosted PR CI with the original 180-second limit. | Initial local run under concurrent race/lint load exceeded worker startup deadlines. The isolated rerun passed all 10 fast tasks. | | | None | [Historical reader and rollback receipt]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7301403136 ). |
 
+### 11.1 Deviations from the approved plan
+
+| Where | What happened and why |
+| --- | --- |
+| §5, phase checkpoints | P00 has its own commit, `dbb749b`. P01–P04 were developed with overlapping owner tests and landed together in `215f704`. Admission, publication and recovery all use the same provider result. Integrating the changes let the tests exercise that boundary end to end. One intermediate gateway build failed on a missing `ownedObject` helper during integration. The combined commit passed the owner tests. Separate phase SHAs and a full command-for-command RED/GREEN history for every subtask are unavailable. |
+| P01.S02/S04, managed routes and Chat | The CPA permit wrapper replaced the router's opaque prepared value, hiding the native-route decision. The existing wrapper now forwards that decision to the runtime. The matching, translated, Jina and reference controls failed before the fix. Buffered and streamed Chat share the projected identity, terminal reason and annotations. The normalized buffered path retains its byte-exact golden encoding. [CPA regression](../stateful/cpa_admission_test.go) · [Chat projection](../internal/gateway/httpapi/responses.go) |
+| P02.S02, aggregate matching | The implementation walks original message parts with `strings.CutPrefix` for each of the four separators. This preserves multipart boundaries without first allocating per-message strings. Each revision ran five samples at each size. The candidate accepted 5/5 below the limit, the baseline accepted 0/5, and both rejected 5/5 above it. These are discrete HTTP outcomes. [Matcher](../internal/runtime/native_search.go) |
+| P05.S01 and §9, historical qualification | The three proposed ordinary test selectors cover current behavior. To read exact bytes from another binary, temporary Go overlays supplied `TestP05CrossRevision` and `TestP05Chat` to the gateway test package at the actual writer and reader revisions. They ran the same input through direct Go, buffered HTTP and SSE and counted calls, writes and row digests. The first probe covered 32 cases. The tool-only Chat probe added three. The receipt identifies the input, writer and outcome for each. [35-case receipt]( https://github.com/prls-co/harden-llm/pull/191#issuecomment-7301403136 ) |
+| P05.S02, CI and exact source | P05 was planned as evidence-only. After two hosted timeouts, `a49bb79` made `runner-contracts` wait for `go-unit`. The historical matrix used `215f704`, the clean local gates used `a49bb79`, the final PR checks used `082d846`, and all 30 release tasks ran on merge commit `c43f467`. The only tree differences between the matrix and release commits were the scheduler dependency and this plan. [Scheduling RCA](../ker/test-feedback/README.md#pr-191-hosted-runner-contracts) · [Certified source](evidence/harden-llm/pr-191/production-release/receipt.json) |
+
+For P02, the recorded subtest times in seconds were `0.28, 0.25, 0.25, 0.29, 0.22` on `780c734` and `0.36, 0.24, 0.25, 0.26, 0.26` on the candidate. The mean ± sample SD was 0.258 ± 0.028 s and 0.274 ± 0.049 s respectively. Approximate 95% t intervals for the means were 0.224–0.292 s and 0.213–0.335 s. Each observation covers both payload sizes. The baseline rejected the smaller request and the candidate served it, so the timings cannot establish a throughput improvement.
+
+Release publication and production rollout were separately authorized after P05. The gateway and worker were the only components with changed runtime inputs. Historical citation incidence remains unknown, as recorded in decision 2B. No plan requirement depends on a client rollout.
+
 ## 12. ADR index
 
 - ADR-HLLM-015 — use the lowest sufficient deterministic test tier.
@@ -596,6 +610,6 @@ Copy one entry per phase. Use counts and denominators for discrete results. For 
 ## 13. Consistency check
 
 - Nine requirements map to eight defined tests. Each RTM row uses its definition's path and command.
-- Six ordered phases use explicit verification modes, red-before-green pairs and phase-boundary evidence. Existing owner suites supply ongoing coverage. Cross-revision receipts use the same fixture inputs.
+- The six planned phases specify verification modes and red-before-green pairs. Section 11.1 identifies the actual commit boundaries and limits of the historical receipts. Existing owner suites supply ongoing coverage. Cross-revision receipts use the same fixture inputs.
 - The application changes and owner tests are implemented. At `a49bb79`, the clean checkout passed `make test-fast` (10/10), `make test-race`, `make lint` and `git diff HEAD --check`. The only change after the historical application receipt at `215f704` was the test scheduling dependency and its plan entry. Both hosted fast jobs and CodeQL passed. [Push fast checks]( https://github.com/prls-co/harden-llm/actions/runs/46580779180 ) · [PR fast checks]( https://github.com/prls-co/harden-llm/actions/runs/46580785677 ) · [CodeQL]( https://github.com/prls-co/harden-llm/runs/142414678392 )
 - PR #191 merged into `main` at `c43f467`. The gateway and worker deployed from that commit as `v0.2.1`. [Release certification and production evidence](../docs/release-certification.md#2026-12-01-runtime-admission-cache-replay-and-repair-citations)

@@ -358,8 +358,9 @@ runtime contract or the meaning of `make verify`.
 
 ### TEST-016: domain trace, observations, and stats parity
 
-- Target: `internal/traces/parity_test.go`, `internal/stats/parity_test.go`
-- Command: `go test ./internal/traces/... ./internal/stats/... -run TestParity -count=1`
+- Target: `internal/traces/parity_test.go`, `internal/stats/parity_test.go`, `stateless_contract_test.go`.
+- Command: `go test . ./internal/traces ./internal/stats -run 'TestParity|TestParseArtifactIdentifiesItsProviderAttempt|TestRepairInputAndRawArtifactProvenance' -count=1`.
+- Public capture binds raw evidence to its observed attempt and excludes synthesized input from raw artifacts.
 - Setup: successful, failed, timeout, cache-hit, retried, and repaired call fixtures.
 - Assertions:
   - Domain trace status, usage, cost, attempts, cache facts, and monitoring summary match source fixtures.
@@ -1136,6 +1137,7 @@ canonical `TEST-###` comment; the Phoenix cases use the separate
 - Location: `client_cache_test.go`, `internal/runtime/repair_test.go`, `internal/runtime/search_test.go` (or the existing runtime search test file) and cache-key tests.
 - Command: `go test . ./internal/runtime ./internal/cachekey -run '^TestRecoveryIntegrityCacheAdmission' -count=1 -timeout=60s -v`.
 - Fixtures/data: Valid response-projection `v3` records mutated in memory for whitespace/null output, original-schema violations, a JSON integer `9007199254740993`, precise decimal `0.12345678901234567890123456789`, invalid accounting/search metadata, trailing JSON, producer mismatch and profile aliases.
+- Stored-version cases cover blank, padded and mismatched v3/v4 identities before schema handling.
 - Deterministic controls: `json.Decoder.UseNumber`, an EOF check and process-owned provider/search counters. No conversion to float or cache-as-miss fallback.
 - Pass criteria: Exact JSON values and types survive write/read; valid hits preserve producer attribution and perform zero DNS/search/model work; malformed identity, projection, accounting, search or schema data returns bounded `CACHE_INTEGRITY` with no repair, retry or write; equivalent profile aliases reuse a valid entry.
 - Expected runtime: less than 60 seconds.
@@ -2033,7 +2035,7 @@ required subtest per row ID after the validator checks interaction coverage.
 | Case | Command | Required passing tests |
 | --- | --- | --- |
 | TEST-244 | `go test ./internal/runtime -run '^TestRecoveryBoundaryAccountingCacheReplaysRerunRepair$' -count=1` | `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/connection_aliases`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/stored_generation_model`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/stored_generation_provider`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/stored_generation_protocol`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/stored_generation_endpoint`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/invalid_completion_kind`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/legacy_matching_producer`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/legacy_different_producer`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/partial_generation_identity`, `TestRecoveryBoundaryAccountingCacheReplaysRerunRepair/repair_missing_generation_identity` |
-| TEST-403 | `go test ./internal/gateway/httpapi -run '^TestOpenAIContract' -count=1` | `TestOpenAIContractOfficialSDK`, `TestOpenAIContractNativeResponseReplay`, `TestOpenAIContractNativeResponseReplay/responses-sse`, `TestOpenAIContractNativeResponseReplay/responses-json`, `TestOpenAIContractNativeResponseReplay/chat`, `TestOpenAIContractDeliveryInteractions`, `TestOpenAIContractDeliveryInteractions/{fixtures/interactions/public-delivery.json}` |
+| TEST-403 | `go test ./internal/gateway/httpapi -run '^TestOpenAIContract' -count=1` | `TestOpenAIContractOfficialSDK`, `TestOpenAIContractNativeResponseReplay`, `TestOpenAIContractNativeResponseReplay/responses-sse`, `TestOpenAIContractNativeResponseReplay/responses-json`, `TestOpenAIContractNativeResponseReplay/chat`, `TestOpenAIContractStructuredAliasDelivery`, `TestOpenAIContractSparseChatProjection`, `TestOpenAIContractDeliveryInteractions`, `TestOpenAIContractDeliveryInteractions/{fixtures/interactions/public-delivery.json}` |
 | TEST-600 | `go test ./api -run '^TestOrdinaryOptionContract$' -count=1` | `TestOrdinaryOptionContract` |
 
 ### TEST-458: Strict native request oracle
@@ -2066,7 +2068,8 @@ required subtest per row ID after the validator checks interaction coverage.
 - Locations: `internal/runtime/recovery_decisions_test.go`, `internal/gateway/httpapi/native_recovery_test.go`.
 - Oracle: every stage stops immediately on success; independently disabled branches retain exact preparation/dispatch order and no semantic-repair wait. Injected time exercises just-before/equal/after retry deadline without sleeping and verifies prepared-operation reuse.
 - Native domain: five source endpoint families × five target families × five recovery positions × syntax/schema failure × zero/one remaining target budget = 500 cases. Every feasible combination executes against native local TLS provider parsers with no database/public network; zero remaining budget means exhaustion before target, never invalid maxAttempts=0. Exact model order, credentials/options/schema, attempts, original selected target and actual result producer are distinct oracles. Small finite domains are exhaustive, avoiding a combinatorial runtime/generator dependency.
-- Commands: `go test ./internal/runtime -run 'TestRecoveryDecisionWitnesses|TestRecoveryDeadlineIndependence'`; `go test ./internal/gateway/httpapi -run '^TestNativeRecoveryInteractions$'`.
+- Commands: `go test ./internal/runtime -run '^TestRecovery(DecisionWitnesses|DeadlineIndependence|PreparationOutcomes|MissingConfiguredBinding)$' -count=1` and `go test ./internal/gateway/httpapi -run '^(TestNativeRecoveryInteractions|TestRecoveryPreparationGatewayOutcomes)$' -count=1`.
+- First and later preparations preserve stop cause, incurred work and dispatch counts through the gateway.
 
 ### TEST-463: Concurrent SQL revision writers and probe window
 
@@ -2654,7 +2657,7 @@ are selected by the planned `TestSearchProvenance`, `TestWebSearchRequestParity`
 
 | ID | Tier / owner | Command | Acceptance oracle |
 | --- | --- | --- | --- |
-| TEST-534 | T0–T1; runtime/provider/cache | `go test . ./api ./internal/runtime ./internal/providers -run 'TestSearchProvenance' -count=1` | Bounded, evidence-backed calls, source association, text-bound citations, repair and cache replay agree across providers and the reference schema. |
+| TEST-534 | T0–T1; runtime/provider/cache | `go test . ./api ./internal/runtime ./internal/providers -run 'TestSearchProvenance|TestRecoverySearchEvidenceStaysOnItsGenerationBranch' -count=1` | Bounded calls, text-bound citations and repair evidence agree across providers, cache replay and the reference schema. Escalation carries evidence from the triggering generation. A rerun owns its own evidence. |
 | TEST-535 | T1; gateway/client | `go test ./api ./httpclient ./internal/gateway/httpapi ./internal/providers ./internal/runtime ./stateful -run 'TestWebSearchRequestParity|TestExplicitRecoveryPlanRunsBothBranchesWithFlatHistory' -count=1` | Supported request options, tool choice, source inclusion and prior output items map correctly, and invalid constraints dispatch nothing. |
 | TEST-536 | T1; gateway/client | `go test ./internal/gateway/httpapi ./httpclient -run 'TestResponsesSearchProjection' -count=1` | Responses search calls, sources, text-bound annotations and stream events agree, including repair and cache replay. |
 | TEST-537 | T1; gateway | `go test ./internal/gateway/httpapi -run 'TestChatWebSearch' -count=1` | Chat search request, annotations, streaming and invalid combinations preserve the supported contract. |

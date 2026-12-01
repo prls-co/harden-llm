@@ -26,7 +26,9 @@ decision.
 
 ## 2. Artifact and production identity
 
-The production gateway, worker and frontend run `4cdb11c3fcabf22a2d902ae55a36514d63138f63` (`v0.2.0`). The [issue #188 production receipt](evidence/harden-llm/issue-188/production-release/receipt.json) records the three running image identities, worker readiness and HTTP checks.
+The production gateway and batch worker run `v0.2.1` at `c43f467a1210ea4ccb4312669a41aedd9b1bbe01`. The frontend runs its `v0.2.0` image from `4cdb11c3fcabf22a2d902ae55a36514d63138f63`. The [PR #191 production receipt](evidence/harden-llm/pr-191/production-release/receipt.json) identifies each component, its image and its acceptance checks. The private pre-rollout descriptor is retained as `checkpoints/production-before-v0.2.1.json` alongside the production descriptor.
+
+The [issue #188 receipt](evidence/harden-llm/issue-188/production-release/receipt.json) records the previous rollout of all three components.
 
 The preceding production release used `6fe81e8dbc6e0b842271610eb6429be34390acec`. The [issue #186 production receipt](evidence/harden-llm/issue-186/production-release/receipt.json) records the immutable images and exact-source qualification.
 
