@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -31,7 +32,7 @@ func (adapter *cacheAdapter) Get(ctx context.Context, operationHash, cacheVersio
 	if err != nil || !found {
 		return coreruntime.CachedResult{}, found, err
 	}
-	if record.OperationHash != operationHash || record.CacheVersion == "" || cachekey.NormalizeVersion(record.CacheVersion) != cachekey.NormalizeVersion(cacheVersion) {
+	if record.OperationHash != operationHash || strings.TrimSpace(record.CacheVersion) != cachekey.NormalizeVersion(cacheVersion) {
 		return coreruntime.CachedResult{}, false, ErrCacheIntegrity
 	}
 	// Custom executors own their operation keys and may still address a v3 record.

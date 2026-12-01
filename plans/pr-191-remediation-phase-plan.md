@@ -1,8 +1,8 @@
 # 1. Harden-LLM PR 191 implementation and verification plan
 
-- Document ID: PLAN-HLLM-191-PHASES. Version 1.1. Date 2026-11-29.
+- Document ID: PLAN-HLLM-191-PHASES. Version 1.2. Date 2026-11-30.
 - Owners: Go runtime maintainer for admission and recovery, provider maintainer for wire normalization, gateway maintainer for delivery, PR maintainer for compatibility qualification.
-- Configuration: `fix/runtime-review-batch`; base `52afa72`, reviewed application `780c734`, RCA `584d0f9`. All implementation phases are pending.
+- Configuration: `fix/runtime-review-batch`; base `52afa72`, reviewed application `780c734`, RCA `584d0f9`. Phase receipts are recorded in §11.
 
 Hold merge until native answers, cache replay, search evidence and repair diagnostics pass the same public contracts on the candidate SHA. Eight review points refine nine findings. This plan specifies their implementation, the expected historical exceptions and the conditions for merge. The [line-level RCA](pr-191-admission-and-recovery-remediation-plan.md) retains source anchors and baseline observations.
 
@@ -18,6 +18,8 @@ Hold merge until native answers, cache replay, search evidence and repair diagno
 | 6. Version and lineage | DECISION | Default an omitted request version. A stored blank cannot establish identity. Bind search to the generation entering repair history, since a retry may have discarded an earlier generation. |
 | 7. Parse artifacts | AGAINST inferring the owner | Pass the verified attempt and payload into the existing internal projector. This preserves public Trace, existing redaction and artifact names and avoids serializing successful output. |
 | 8. Preparation errors | FOR cause-specific classification | Check the original context after preparation. Classify static configuration at its source. Endpoint and TLS failures can also arise during dispatch and require their own diagnosis. |
+
+The owner approved **1B, 2B and 3B** in the [decision record](../ask_me/pr-191-cache-and-citation-decisions.md). Preserve producer-only normalized replay in the existing validator. Apply evidence attribution prospectively. Qualify direct Go and both HTTP delivery modes in the existing contract suites. No historical customer case or additional downstream dependency was identified.
 
 ## 3. Stakeholder and system needs
 
@@ -573,7 +575,7 @@ Copy one entry per phase. Use counts and denominators for discrete results. For 
 
 | Phase | Phase Status (Pending/Done) | Completed Steps | Quantitative Results | Issues/Resolutions | Failed Attempts | Deviations | Lessons Learned | ADR Updates | SHA and evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| P00 | Pending | | | | | | | | |
+| P00 | Done | S01–S04 | v3/v4 blank/mismatched identities reject with zero dispatches and writes. Padded identity replays. | Existing reader owns the comparison. | Blank stored version originally triggered a second dispatch. | | | None | TEST-224 and TEST-536/cache_replay passed. v7 fixture SHA-256 starts with `b85a0da6e9ed`. |
 | P01 | Pending | | | | | | | | |
 | P02 | Pending | | | | | | | | |
 | P03 | Pending | | | | | | | | |

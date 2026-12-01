@@ -518,9 +518,13 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		if err != nil || !replay.Cache.Served || replay.Cache.OperationHash != fresh.Cache.OperationHash || executor.executed != 1 {
 			t.Fatalf("legacy replay cache=%#v dispatches=%d err=%v", replay.Cache, executor.executed, err)
 		}
-		record.CacheVersion = ""
-		cache.records[fresh.Cache.OperationHash] = record
-		assertRejected(t, client, request, executor)
+		for _, schema := range []int{3, cacheRecordSchemaVersion} {
+			for _, version := range []string{"", "   ", "operation-other"} {
+				record.SchemaVersion, record.CacheVersion = schema, version
+				cache.records[fresh.Cache.OperationHash] = record
+				assertRejected(t, client, request, executor)
+			}
+		}
 	})
 
 	t.Run("text zero and structured scalar values remain present", func(t *testing.T) {
