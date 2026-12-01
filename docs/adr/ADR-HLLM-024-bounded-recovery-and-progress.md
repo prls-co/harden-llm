@@ -38,6 +38,8 @@ events and metric labels. Existing PostgreSQL run history, Garage artifacts,
 accounting, and OpenTelemetry ownership remain authoritative; no analytics
 database or per-delta SQL writer is added.
 
+The trace projector receives the attempt number with its observed parse evidence. A synthesized repair input serves the next repair stage. Only observed evidence can produce a raw parse artifact. Preparation checks the parent stop before further cache or model work, including on later stages, and preserves the recorded dispatch and cause. [Public capture tests](../../stateless_contract_test.go) · [Preparation outcomes](../../internal/runtime/recovery_decisions_test.go)
+
 ## Defaults and migration
 
 The explicit new preset is six attempts with CPA GPT-5.6 Luna lowest/highest

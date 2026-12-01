@@ -1,6 +1,6 @@
 # PR 191 decisions on cache replay and citation evidence
 
-**My recommendation is 1B, 2B, 3B.** Keep the tested cache behavior, fix citation attribution for future runs, and use the existing Go and HTTP test suites. You can reply with those three choices. If you know of an affected report (2A) or a caller that reads raw citations (3A), include its identifier or call site. These questions refer to the plan at `711878e`. [Phase plan](../plans/pr-191-remediation-phase-plan.md)
+**Accepted at `dbb749b`: 1B, 2B and 3B.** Preserve producer-only normalized replay, bind new repair citations to the triggering generation, and qualify the public Go and HTTP contracts in this repository. The owner identified no historical customer case or downstream fixture for this plan. The options below record the trade-offs considered at `711878e`. [Phase closeout](../plans/pr-191-remediation-phase-plan.md#111-deviations-from-the-approved-plan)
 
 SSoT means *single source of truth*, the place that owns a rule or fact. The rubrics compare options within each question. `Conf` is confidence in the evidence for the option. Rank `i` means most investment, widest impact, hardest reversal, strongest architecture fit, greatest reuse, clearest observable outcome or smallest new surface, respectively. `Perf:na` means performance does not distinguish the choices.
 

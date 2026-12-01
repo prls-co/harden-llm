@@ -31,6 +31,10 @@ Explicit false storage is forwarded and omission delegates to the upstream. Ordi
 
 Matching ordinary routes carry the admitted native response through the existing engine and operation cache. Missing compatibility fields are filled at delivery, and optional Harden diagnostics describe each request. The prepared endpoint and producing attempt determine eligibility. Batch, translation, JSON repair and Jina keep their normalized representations. Native search applies its established answer and evidence rules. Exclude upstream `harden` and opaque encrypted reasoning from the native cache payload. A separate response projection identity isolates older or translated records. [Public contract](../api-and-library.md) · [TEST-403](../../internal/gateway/httpapi/native_response_test.go)
 
+## 2026-12-01 clarification for PR 191
+
+The prepared generation determines native eligibility for its own branch. The CPA admission wrapper forwards the router’s decision. Ordinary Responses web search uses `v8-native-search` so a prior aggregate containing preliminary text cannot replay as the final answer. The previous key remains readable on rollback. The gateway fills missing alias text on delivery and uses the accepted Chat finish reason for buffered output and SSE. [Native admission and delivery qualification](../../plans/pr-191-remediation-phase-plan.md#111-deviations-from-the-approved-plan)
+
 ## Consequences and verification
 
 Requests become conversation-aware. Adapters preserve supported order/tool linkage. Native reasoning survives or is rejected. Default structured repair uses the selected model with no implicit alternate. The custom REST path/diagnostic stream retire. TEST-403 exercises local handlers with the pinned OpenAI SDK and retries disabled.

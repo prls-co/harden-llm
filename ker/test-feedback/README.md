@@ -144,6 +144,10 @@ task-owned test container or volume remained, and the exact stale exited
 used shell-sourced JSON environment values and was not accepted; the recovered
 Compose `--env-file` deployment passed without volume deletion.
 
+### PR 191 hosted runner contracts
+
+On `215f704`, both hosted fast jobs exhausted the 180-second `runner-contracts` budget while its Go-backed Node tests compiled alongside the Go unit, parity and static tasks. Commit `a49bb79` schedules it after `go-unit` so it can reuse compiled dependencies. With the same command, assertions and budget it finished in 37.297 seconds on the hosted PR and 60.949 seconds in the certified release. Each duration is one observation. The reference timing baseline and timeout thresholds retain their existing values. [Failed push]( https://github.com/prls-co/harden-llm/actions/runs/46580099432 ) · [Failed PR]( https://github.com/prls-co/harden-llm/actions/runs/46580105065 ) · [Passing PR]( https://github.com/prls-co/harden-llm/actions/runs/46580785677 ) · [Release report](../../plans/evidence/harden-llm/pr-191/production-release/receipt.json)
+
 Only redacted aggregates belong in this directory. Raw output, command logs,
 provider responses, credentials, cookies, request bodies, and process
 environments are forbidden. A benchmark sample with a failed task or cleanup
