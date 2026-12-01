@@ -80,8 +80,8 @@ available. Saved workspace selections are restored; deployments without that
 preset use their first available profile. This UI default does not replace the
 explicit model supplied by an ordinary OpenAI API request.
 
-See the [reference uncertainty production receipt](../plans/evidence/harden-llm/issue-162/production-release/receipt.json)
-for current deployed component identities and verification. The earlier
+See [production component identities](../plans/gateway-image-build-deployment-spec.md#2-artifact-and-production-identity)
+for the active images and their verification receipt. The earlier
 [main/dev reconciliation and client audit](../plans/evidence/harden-llm/web-search-parity/2026-11-11-main-client-closeout.md)
 retains the downstream default-policy follow-ups.
 
