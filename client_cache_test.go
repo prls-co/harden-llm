@@ -473,7 +473,7 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		t.Helper()
 		before := executor.executed
 		result, err := client.Call(context.Background(), request)
-		if err == nil || !strings.Contains(err.Error(), "CACHE_INTEGRITY") || result.Output != nil || result.ResultSource.Kind != ResultSourceNone || result.Cache.Served || result.Cache.Written || executor.executed != before {
+		if !errors.Is(err, ErrCacheIntegrity) || result.Output != nil || result.ResultSource.Kind != ResultSourceNone || result.Cache.Served || result.Cache.Written || executor.executed != before {
 			t.Fatalf("cache admission result=%#v error=%v executions=%d want=%d", result, err, executor.executed, before)
 		}
 	}
@@ -484,6 +484,8 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		fixture.Output = map[string]any{"id": json.Number("9007199254740993"), "fraction": json.Number("0.12345678901234567890123456789")}
 		client, executor := newClient(t, cache, fixture)
 		request := baseRequest()
+		request.CallType = CallTypeStructured
+		request.Schema = json.RawMessage(`{"type":"object","properties":{"id":{"type":"integer"},"fraction":{"type":"number"}},"required":["id","fraction"],"additionalProperties":false}`)
 		fresh, err := client.Call(context.Background(), request)
 		if err != nil {
 			t.Fatal(err)
@@ -495,6 +497,35 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 		value, ok := replayed.Output.(map[string]any)
 		if !ok || value["id"] != json.Number("9007199254740993") || value["fraction"] != json.Number("0.12345678901234567890123456789") || !reflect.DeepEqual(fresh.Output, replayed.Output) || executor.executed != 1 {
 			t.Fatalf("precision replay fresh=%#v cached=%#v calls=%d", fresh.Output, replayed.Output, executor.executed)
+		}
+	})
+
+	t.Run("legacy padded cache version shares the canonical identity", func(t *testing.T) {
+		cache := &memoryCache{records: make(map[string]CacheRecord)}
+		client, executor := newClient(t, cache, fixtureProviderResult())
+		request := baseRequest()
+		request.CacheVersion = "  operation-v2  "
+		fresh, err := client.Call(t.Context(), request)
+		if err != nil || fresh.Cache.Version != "operation-v2" {
+			t.Fatalf("fresh cache=%#v err=%v", fresh.Cache, err)
+		}
+		record := cache.records[fresh.Cache.OperationHash]
+		if record.CacheVersion != "operation-v2" {
+			t.Fatalf("stored version=%q", record.CacheVersion)
+		}
+		record.CacheVersion = " operation-v2 "
+		cache.records[fresh.Cache.OperationHash] = record
+		request.CacheVersion = "operation-v2"
+		replay, err := client.Call(t.Context(), request)
+		if err != nil || !replay.Cache.Served || replay.Cache.OperationHash != fresh.Cache.OperationHash || executor.executed != 1 {
+			t.Fatalf("legacy replay cache=%#v dispatches=%d err=%v", replay.Cache, executor.executed, err)
+		}
+		for _, schema := range []int{3, cacheRecordSchemaVersion} {
+			for _, version := range []string{"", "   ", "operation-other"} {
+				record.SchemaVersion, record.CacheVersion = schema, version
+				cache.records[fresh.Cache.OperationHash] = record
+				assertRejected(t, client, request, executor)
+			}
 		}
 	})
 
@@ -525,6 +556,78 @@ func TestRecoveryIntegrityCacheAdmission(t *testing.T) {
 				if err != nil || !reflect.DeepEqual(fresh.Output, replayed.Output) || executor.executed != 1 {
 					t.Fatalf("scalar replay fresh=%#v cached=%#v calls=%d error=%v", fresh.Output, replayed.Output, executor.executed, err)
 				}
+			})
+		}
+	})
+
+	t.Run("native replay needs a proven generation", func(t *testing.T) {
+		for _, stage := range []string{"", "repair"} {
+			cache := &memoryCache{records: make(map[string]CacheRecord)}
+			client, executor := newClient(t, cache, fixtureProviderResult())
+			request := baseRequest()
+			if _, err := client.Call(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			mutate(t, cache, func(p *cachedProviderProjection) {
+				p.NativeResponse = map[string]any{"output_text": p.Output}
+				p.CompletedBy = stage
+				if stage == "" {
+					p.GenerationTarget = coreruntime.ExecutionTarget{}
+				}
+			})
+			assertRejected(t, client, request, executor)
+		}
+	})
+
+	t.Run("text output contract on fresh and replay", func(t *testing.T) {
+		call := AssistantToolCall{ID: "c", Type: "function", Function: FunctionCall{Name: "f", Arguments: "{}"}}
+		calls := make([]AssistantToolCall, 129)
+		for i := range calls {
+			calls[i] = call
+		}
+		for _, tc := range []struct {
+			name  string
+			value any
+			valid bool
+		}{
+			{"boolean", false, false}, {"number", json.Number("0"), false}, {"object", map[string]any{"id": false}, false},
+			{"empty assistant", AssistantOutput{}, false}, {"content only", AssistantOutput{Content: "yes"}, true},
+			{"128 calls", AssistantOutput{ToolCalls: calls[:128]}, true}, {"129 calls", AssistantOutput{ToolCalls: calls}, false},
+			{"invalid function", AssistantOutput{ToolCalls: []AssistantToolCall{{ID: "c", Type: "function", Function: FunctionCall{Name: "f", Arguments: "!"}}}}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cache := &memoryCache{records: make(map[string]CacheRecord)}
+				fixture := fixtureProviderResult()
+				fixture.Output = tc.value
+				client, executor := newClient(t, cache, fixture)
+				request := baseRequest()
+				result, err := client.Call(t.Context(), request)
+				if tc.valid {
+					if err != nil {
+						t.Fatal(err)
+					}
+					hit, err := client.Call(t.Context(), request)
+					if err != nil || !hit.Cache.Served || !reflect.DeepEqual(hit.Output, result.Output) || executor.executed != 1 {
+						t.Fatalf("hit=%v error=%v calls=%d", hit.Output, err, executor.executed)
+					}
+					return
+				}
+				if err == nil || result.Output != nil || len(cache.records) != 0 {
+					t.Fatal("invalid fresh output was admitted")
+				}
+				executor.result = fixtureProviderResult()
+				if _, err := client.Call(t.Context(), request); err != nil {
+					t.Fatal(err)
+				}
+				mutate(t, cache, func(p *cachedProviderProjection) {
+					if a, ok := tc.value.(AssistantOutput); ok {
+						p.Assistant = &a
+						p.Output = nil
+					} else {
+						p.Output = tc.value
+					}
+				})
+				assertRejected(t, client, request, executor)
 			})
 		}
 	})

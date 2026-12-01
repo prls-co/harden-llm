@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -10,28 +11,27 @@ import (
 )
 
 type attemptObservation struct {
-	context        context.Context
+	attemptContext context.Context
 	finishAttempt  func(error)
 	finishProvider func(bool, error)
 }
 
 // The caller finishes the provider and attempt observations at their own
 // admission and classification boundaries.
-func dispatchAttempt(ctx context.Context, executor Executor, prepared PreparedOperation, call Call, target ExecutionTarget, number int) (ProviderResult, error, attemptObservation) {
-	observation := attemptObservation{context: ctx, finishAttempt: func(error) {}, finishProvider: func(bool, error) {}}
+func (progress *progressEmitter) dispatch(ctx context.Context, executor Executor, prepared PreparedOperation, call Call, target ExecutionTarget, number int, emit func()) (ProviderResult, error, attemptObservation) {
+	observation := attemptObservation{attemptContext: ctx, finishAttempt: func(error) {}, finishProvider: func(bool, error) {}}
 	if call.Observer != nil {
-		observation.context, observation.finishAttempt = call.Observer.StartAttempt(ctx, target, call.CallType, number)
-		ctx, observation.finishProvider = call.Observer.StartProvider(observation.context, target, call.CallType)
+		observation.attemptContext, observation.finishAttempt = call.Observer.StartAttempt(ctx, target, call.CallType, number)
+		ctx, observation.finishProvider = call.Observer.StartProvider(observation.attemptContext, target, call.CallType)
 	}
+	prepared.StreamProgress = progress.streamCallback(emit)
 	result, err := executor.Execute(ctx, prepared)
+	progress.activeStream = nil
 	return result, err, observation
 }
 
 func (record *CallRecord) accountAttempt(accumulator *accounting.ProviderAccumulator, connection Connection, result *ProviderResult, failure error) error {
-	record.Diagnostics.ReceivedBytes += result.Stream.ReceivedBytes
-	record.Diagnostics.EventCount += result.Stream.EventCount
-	record.Diagnostics.OutputBytes += result.Stream.OutputBytes
-	record.Diagnostics.OutputCodePoints += result.Stream.OutputCodePoints
+	record.Diagnostics.addStream(result.Stream)
 	result.Accounting = normalizedLedger(result.Accounting)
 	if result.ProviderDispatched {
 		cost, err := resolveAttemptCost(result.Accounting, connection)
@@ -48,15 +48,96 @@ func (record *CallRecord) accountAttempt(accumulator *accounting.ProviderAccumul
 	return failure
 }
 
-func admitProviderResult(ctx context.Context, connection Connection, call Call, result ProviderResult) (failure error, schemaRejected bool) {
-	err := admitResult(result, call.CallType, func(value any) error {
-		return validateStructuredValue(ctx, call.Observer, connection, call.Repair != nil, call.ValidateStructured, value)
-	})
+// finalizeAttempt preserves the provider outcome on its span while the logical
+// attempt follows the parent deadline after accounting and admission.
+func (record *CallRecord) finalizeAttempt(ctx context.Context, config retry.Config, observation attemptObservation, result ProviderResult, failure error, number int, needsRepairInput bool) (error, retry.Classification, string) {
+	var raw, repairInput string
+	if failure != nil && retry.Classify(failure, config.Policy).Category == retry.CategoryParse && !inferenceUnconfirmed(failure) {
+		var provider *retry.ProviderError
+		if errors.As(failure, &provider) {
+			raw = provider.RawResponse
+		}
+		if raw == "" {
+			raw = result.AssistantText
+		}
+		repairInput = raw
+		// A partial value from a custom executor can supply the repair input.
+		// Its serialization cannot identify the original provider text.
+		if needsRepairInput && raw == "" && result.Output != nil && executionContextError(ctx, config.Now()) == nil {
+			encoded, err := json.Marshal(result.Output)
+			if err != nil {
+				// MarshalJSON is an injected effect. Its error must not
+				// advance the provider recovery plan.
+				failure = &retry.ProviderError{Err: err, Code: "REPAIR_INPUT_ENCODING", Category: retry.CategoryOther}
+			} else {
+				repairInput = string(encoded)
+			}
+		}
+	}
+	observation.finishProvider(result.ProviderDispatched, ObserverError(failure))
+	record.AssistantText = ""
+	if failure != nil {
+		// Partial output from a failed provider is diagnostic evidence. A
+		// successful result is published only after the logical stop check.
+		record.AssistantText = result.AssistantText
+	}
+	if contextErr := executionContextError(ctx, config.Now()); contextErr != nil {
+		failure = executionContextFailure(failure, contextErr)
+	}
+	classification := retry.Classify(failure, config.Policy)
+	if inferenceUnconfirmed(failure) {
+		classification.Retryable = false
+	} else if classification.Category == retry.CategoryParse && raw != "" && record.ParseFailureEvidence.Attempt == 0 {
+		record.ParseFailureEvidence = ParseFailureEvidence{Attempt: number, RawResponse: raw}
+	}
+	return failure, classification, repairInput
+}
+
+func admitProviderResult(ctx context.Context, connection Connection, target ExecutionTarget, call Call, result *ProviderResult, prepared PreparedOperation) error {
+	err := admitObservedResult(ctx, connection, target, call, result, call.Repair != nil, PermitsNativeResponse(prepared) && call.Repair == nil)
 	var providerError *retry.ProviderError
 	if err != nil && call.CallType == "structured" && !errors.As(err, &providerError) {
-		return &retry.ProviderError{Err: err, Code: "STRUCTURED_SCHEMA", Category: retry.CategoryParse}, true
+		return &retry.ProviderError{Err: err, Code: "STRUCTURED_SCHEMA", Category: retry.CategoryParse}
 	}
-	return err, false
+	return err
+}
+
+func admitObservedResult(ctx context.Context, connection Connection, target ExecutionTarget, call Call, result *ProviderResult, repair, nativeEligible bool) error {
+	if err := validateLedger(result.Accounting); err != nil {
+		return err
+	}
+	if !acceptedOutput(result.Output, call.CallType == "structured") {
+		return &retry.ProviderError{Err: errors.New("provider returned no accepted output"), Code: "OUTPUT_REQUIRED", Category: retry.CategoryOther}
+	}
+	if err := ValidateSearchResult(result.Search); err != nil {
+		return &retry.ProviderError{Err: errors.New("provider search metadata is invalid"), Code: "SEARCH_INVALID", Category: retry.CategoryOther}
+	}
+	structured := call.CallType == "structured"
+	if result.NativeResponse != nil && (!nativeEligible || !nativeAnswerMatches(*result, target.Protocol, structured)) {
+		return invalidNativeAnswer()
+	}
+	if structured {
+		finish := func(error) {}
+		if call.Observer != nil {
+			_, finish = call.Observer.StartValidation(ctx, connection, repair)
+		}
+		err := call.ValidateStructured(result.Output)
+		finish(ObserverError(err))
+		if err != nil {
+			return err
+		}
+	}
+	if result.AssistantText != "" && !matchesNativeText(result.Output, result.AssistantText, structured) {
+		return invalidNativeAnswer()
+	}
+	return projectNativeSearch(result, target.Protocol)
+}
+
+func (diagnostics *Diagnostics) addStream(stream StreamDiagnostics) {
+	diagnostics.ReceivedBytes += stream.ReceivedBytes
+	diagnostics.EventCount += stream.EventCount
+	diagnostics.OutputBytes += stream.OutputBytes
+	diagnostics.OutputCodePoints += stream.OutputCodePoints
 }
 
 func (attempt *AttemptRecord) setOutcome(result ProviderResult, classification retry.Classification, started, finished time.Time, elapsed time.Duration) {

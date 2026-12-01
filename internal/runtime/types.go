@@ -63,9 +63,13 @@ type ToolChoice struct {
 	Name string `json:"name,omitempty"`
 }
 
-var WebSearchToolTypes = map[string]bool{
-	"web_search": true, "web_search_2025_08_26": true,
-	"web_search_preview": true, "web_search_preview_2025_03_11": true,
+func IsWebSearchToolType(value string) bool {
+	switch value {
+	case "web_search", "web_search_2025_08_26", "web_search_preview", "web_search_preview_2025_03_11":
+		return true
+	default:
+		return false
+	}
 }
 
 type AssistantToolCall struct {
@@ -81,6 +85,8 @@ type AssistantOutput struct {
 }
 
 type Call struct {
+	// Deprecated: the runtime routes connections internally. Prepare receives
+	// the selected connection and credential as separate arguments.
 	Connections map[string]ResolvedConnection
 
 	ModelID         string
@@ -104,7 +110,8 @@ type Call struct {
 	ValidateStructured func(any) error
 	Repair             *RepairRequest
 	Observer           Observer
-	Progress           func(ProgressSnapshot)
+	// Progress runs synchronously in execution order. The callback may retain snapshots.
+	Progress func(ProgressSnapshot)
 }
 
 // Origin is the bounded, non-authoritative source correlation attached by a
@@ -170,9 +177,8 @@ type RepairHistoryEntry struct {
 type PreparedOperation struct {
 	Operation cachekey.Operation
 	Opaque    any
-	// StreamProgress is installed by the single runtime execution loop for
-	// the active attempt. Providers may report bounded cumulative transport
-	// measurements through it; it never controls retry or recovery decisions.
+	// StreamProgress reports cumulative measurements for this attempt. Executors
+	// must call it serially during Execute and must not retain it after return.
 	StreamProgress func(StreamDiagnostics)
 }
 
@@ -229,17 +235,30 @@ type WaitDiagnostics struct {
 	RetryAfter time.Duration `json:"retryAfterMs,omitempty"`
 }
 
+type waitDiagnosticsWire struct {
+	Reason       string `json:"reason,omitempty"`
+	PlannedMs    int64  `json:"plannedMs"`
+	ActualMs     int64  `json:"actualMs"`
+	RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
+}
+
 func (wait WaitDiagnostics) MarshalJSON() ([]byte, error) {
-	type wire struct {
-		Reason       string `json:"reason,omitempty"`
-		PlannedMs    int64  `json:"plannedMs"`
-		ActualMs     int64  `json:"actualMs"`
-		RetryAfterMs int64  `json:"retryAfterMs,omitempty"`
-	}
-	return json.Marshal(wire{
+	return json.Marshal(waitDiagnosticsWire{
 		Reason: wait.Reason, PlannedMs: wait.Planned.Milliseconds(),
 		ActualMs: wait.Actual.Milliseconds(), RetryAfterMs: wait.RetryAfter.Milliseconds(),
 	})
+}
+
+func (wait *WaitDiagnostics) UnmarshalJSON(encoded []byte) error {
+	var wire waitDiagnosticsWire
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		return err
+	}
+	*wait = WaitDiagnostics{
+		Reason: wire.Reason, Planned: time.Duration(wire.PlannedMs) * time.Millisecond,
+		Actual: time.Duration(wire.ActualMs) * time.Millisecond, RetryAfter: time.Duration(wire.RetryAfterMs) * time.Millisecond,
+	}
+	return nil
 }
 
 type Executor interface {
@@ -296,6 +315,12 @@ type ResultSource struct {
 	Producer      *ExecutionTarget `json:"producer,omitempty"`
 }
 
+// ParseFailureEvidence identifies the attempt that supplied the original rejected answer.
+type ParseFailureEvidence struct {
+	Attempt     int
+	RawResponse string
+}
+
 type CallRecord struct {
 	NativeResponse       map[string]any `json:"-"`
 	ProjectionCallID     string
@@ -309,8 +334,7 @@ type CallRecord struct {
 	ResultSource         ResultSource
 	Accounting           Accounting
 	Attempts             []AttemptRecord
-	ParseFailureResponse json.RawMessage
-	PreparedOperation    PreparedOperation
+	ParseFailureEvidence ParseFailureEvidence
 	GenerationTarget     ExecutionTarget
 	Branch               string
 	StopReason           string
@@ -336,32 +360,33 @@ type Diagnostics struct {
 	BranchCaches      []BranchCache
 }
 
+type diagnosticsWire struct {
+	Stage              string        `json:"stage,omitempty"`
+	Branch             string        `json:"branch,omitempty"`
+	StopReason         string        `json:"stopReason,omitempty"`
+	AttemptsUsed       int           `json:"attemptsUsed"`
+	AttemptsRemaining  int           `json:"attemptsRemaining"`
+	ElapsedMs          int64         `json:"elapsedMs"`
+	TotalActualWaitMs  int64         `json:"totalActualWaitMs"`
+	ReceivedBytes      int64         `json:"receivedBytes"`
+	EventCount         int64         `json:"eventCount"`
+	OutputBytes        int64         `json:"outputBytes"`
+	OutputCodePoints   int64         `json:"outputCodePoints"`
+	EffectiveTimeoutMs *int64        `json:"effectiveTimeoutMs,omitempty"`
+	DeadlineAt         *time.Time    `json:"deadlineAt,omitempty"`
+	BranchCaches       []BranchCache `json:"branchCaches,omitempty"`
+}
+
 // MarshalJSON keeps internal duration storage precise while exposing the same
 // bounded millisecond diagnostics shape used by the public REST result and
 // trace artifact. Runtime code should continue to use time.Duration values.
 func (diagnostics Diagnostics) MarshalJSON() ([]byte, error) {
-	type wire struct {
-		Stage              string        `json:"stage,omitempty"`
-		Branch             string        `json:"branch,omitempty"`
-		StopReason         string        `json:"stopReason,omitempty"`
-		AttemptsUsed       int           `json:"attemptsUsed"`
-		AttemptsRemaining  int           `json:"attemptsRemaining"`
-		ElapsedMs          int64         `json:"elapsedMs"`
-		TotalActualWaitMs  int64         `json:"totalActualWaitMs"`
-		ReceivedBytes      int64         `json:"receivedBytes"`
-		EventCount         int64         `json:"eventCount"`
-		OutputBytes        int64         `json:"outputBytes"`
-		OutputCodePoints   int64         `json:"outputCodePoints"`
-		EffectiveTimeoutMs *int64        `json:"effectiveTimeoutMs,omitempty"`
-		DeadlineAt         *time.Time    `json:"deadlineAt,omitempty"`
-		BranchCaches       []BranchCache `json:"branchCaches,omitempty"`
-	}
 	var effectiveTimeoutMs *int64
 	if diagnostics.EffectiveTimeout != nil {
 		value := diagnostics.EffectiveTimeout.Milliseconds()
 		effectiveTimeoutMs = &value
 	}
-	return json.Marshal(wire{
+	return json.Marshal(diagnosticsWire{
 		Stage: diagnostics.Stage, Branch: diagnostics.Branch, StopReason: diagnostics.StopReason,
 		AttemptsUsed: diagnostics.AttemptsUsed, AttemptsRemaining: diagnostics.AttemptsRemaining,
 		ElapsedMs: diagnostics.Elapsed.Milliseconds(), TotalActualWaitMs: diagnostics.TotalActualWait.Milliseconds(),
@@ -370,6 +395,25 @@ func (diagnostics Diagnostics) MarshalJSON() ([]byte, error) {
 		EffectiveTimeoutMs: effectiveTimeoutMs, DeadlineAt: diagnostics.DeadlineAt,
 		BranchCaches: diagnostics.BranchCaches,
 	})
+}
+
+func (diagnostics *Diagnostics) UnmarshalJSON(encoded []byte) error {
+	var wire diagnosticsWire
+	if err := json.Unmarshal(encoded, &wire); err != nil {
+		return err
+	}
+	*diagnostics = Diagnostics{
+		Stage: wire.Stage, Branch: wire.Branch, StopReason: wire.StopReason,
+		AttemptsUsed: wire.AttemptsUsed, AttemptsRemaining: wire.AttemptsRemaining,
+		Elapsed: time.Duration(wire.ElapsedMs) * time.Millisecond, TotalActualWait: time.Duration(wire.TotalActualWaitMs) * time.Millisecond,
+		ReceivedBytes: wire.ReceivedBytes, EventCount: wire.EventCount,
+		OutputBytes: wire.OutputBytes, OutputCodePoints: wire.OutputCodePoints,
+		DeadlineAt: wire.DeadlineAt, BranchCaches: wire.BranchCaches,
+	}
+	if wire.EffectiveTimeoutMs != nil {
+		diagnostics.EffectiveTimeout = durationPointer(time.Duration(*wire.EffectiveTimeoutMs) * time.Millisecond)
+	}
+	return nil
 }
 
 type BranchCache struct {

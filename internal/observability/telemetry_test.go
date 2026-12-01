@@ -58,7 +58,11 @@ func TestOTelContract(t *testing.T) {
 	ctx, endCall := telemetry.StartCall(context.Background(), CallObservation{
 		ConnectionID: connection.ID, Provider: connection.Provider, ModelID: call.ModelID, CallType: call.CallType,
 	})
-	record, err := coreruntime.Execute(ctx, &telemetryExecutor{failFirst: true}, connection, coreruntime.Credential{APIKey: "super-secret-api-key"}, call, retry.Config{Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{retry.CategoryServer}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{}}, Random: func() float64 { return 0 }, Wait: func(context.Context, time.Duration) error { return nil }}, cache, cachekey.ModeRefresh, "v1", "call-fixture", "trace-fixture")
+	record, err := coreruntime.Execute(ctx, &telemetryExecutor{failFirst: true}, call, retry.Config{Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{retry.CategoryServer}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{}}, Random: func() float64 { return 0 }, Wait: func(context.Context, time.Duration) error { return nil }}, coreruntime.Invocation{
+		Binding: coreruntime.ResolvedConnection{Connection: connection, Credential: coreruntime.Credential{APIKey: "super-secret-api-key"}},
+		Cache:   coreruntime.CacheOptions{Store: cache, Mode: cachekey.ModeRefresh, Version: "v1"},
+		CallID:  "call-fixture", TraceID: "trace-fixture",
+	})
 	endCall(coreruntime.Summarize(record, time.Now(), time.Now(), err), err)
 	if err != nil || len(record.Attempts) != 3 || !record.Cache.Written {
 		t.Fatalf("instrumented repaired call = %#v, %v", record, err)
@@ -68,8 +72,12 @@ func TestOTelContract(t *testing.T) {
 	ctx, endCall = telemetry.StartCall(context.Background(), CallObservation{
 		ConnectionID: connection.ID, Provider: connection.Provider, ModelID: call.ModelID, CallType: call.CallType,
 	})
-	cached, cacheErr := coreruntime.Execute(ctx, &telemetryExecutor{}, connection, coreruntime.Credential{APIKey: "super-secret-api-key"}, call, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, cache,
-		cachekey.ModeCache, "v1", "call-cache", "trace-cache")
+	cached, cacheErr := coreruntime.Execute(
+		ctx, &telemetryExecutor{}, call, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, coreruntime.Invocation{
+			Binding: coreruntime.ResolvedConnection{Connection: connection, Credential: coreruntime.Credential{APIKey: "super-secret-api-key"}},
+			Cache:   coreruntime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+			CallID:  "call-cache", TraceID: "trace-cache",
+		})
 	endCall(coreruntime.Summarize(cached, time.Now(), time.Now(), cacheErr), cacheErr)
 	if cacheErr != nil || !cached.Cache.Served {
 		t.Fatalf("instrumented cache hit = %#v, %v", cached, cacheErr)
@@ -172,10 +180,15 @@ func TestRecoveryIntegrityCacheWriteTelemetry(t *testing.T) {
 	cache := &telemetryCache{err: errors.New("cache write failed: do-not-export")}
 	call := coreruntime.Call{CallType: "text", ModelID: "model", Messages: []coreruntime.Message{{Role: "user", Content: json.RawMessage(`"accepted"`)}}, Observer: telemetry}
 	ctx, endCall := telemetry.StartCall(context.Background(), CallObservation{ConnectionID: connection.ID, Provider: connection.Provider, ModelID: call.ModelID, CallType: call.CallType})
-	record, callErr := coreruntime.Execute(ctx, &telemetryExecutor{}, connection, coreruntime.Credential{APIKey: "secret"}, call, retry.Config{
-		Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}},
-		Random: func() float64 { return 0 }, Wait: func(context.Context, time.Duration) error { return nil },
-	}, cache, cachekey.ModeCache, "v1", "call-write-failed", "trace-write-failed")
+	record, callErr := coreruntime.Execute(
+		ctx, &telemetryExecutor{}, call, retry.Config{
+			Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}},
+			Random: func() float64 { return 0 }, Wait: func(context.Context, time.Duration) error { return nil },
+		}, coreruntime.Invocation{
+			Binding: coreruntime.ResolvedConnection{Connection: connection, Credential: coreruntime.Credential{APIKey: "secret"}},
+			Cache:   coreruntime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+			CallID:  "call-write-failed", TraceID: "trace-write-failed",
+		})
 	endCall(coreruntime.Summarize(record, time.Now(), time.Now(), callErr), callErr)
 	if callErr != nil || record.Output == nil || record.Cache.Status != "write_failed" || record.Cache.Written {
 		t.Fatalf("cache write telemetry result=%#v error=%v", record, callErr)
@@ -240,7 +253,7 @@ func (*telemetryExecutor) Prepare(_ context.Context, connection Connection, _ co
 		Model:    call.ModelID, Payload: map[string]any{"repair": call.Repair != nil},
 		SemanticHeaders:    map[string]any{},
 		ResponseProjection: cachekey.ResponseProjection{Provider: "openai", Kind: "fixture", Version: "v1"},
-	}, Opaque: call.Repair != nil}, nil
+	}, Opaque: call}, nil
 }
 
 func assertAttemptTargets(t *testing.T, spans tracetest.SpanStubs, connections, models []string) {
@@ -270,7 +283,8 @@ func (executor *telemetryExecutor) Execute(_ context.Context, operation corerunt
 	if executor.failFirst && executor.attempts == 1 {
 		return coreruntime.ProviderResult{ProviderDispatched: true}, &retry.ProviderError{Category: retry.CategoryServer, Status: 503}
 	}
-	if repair, _ := operation.Opaque.(bool); repair {
+	call := operation.Opaque.(coreruntime.Call)
+	if call.Repair != nil {
 		return coreruntime.ProviderResult{ProviderDispatched: true,
 			Output: map[string]any{"answer": "ok"},
 			Accounting: coreruntime.Ledger{
@@ -278,8 +292,12 @@ func (executor *telemetryExecutor) Execute(_ context.Context, operation corerunt
 			},
 		}, nil
 	}
+	var output any = map[string]any{"answer": float64(42)}
+	if call.CallType == "text" {
+		output = "accepted"
+	}
 	return coreruntime.ProviderResult{ProviderDispatched: true,
-		Output: map[string]any{"answer": float64(42)},
+		Output: output,
 		Accounting: coreruntime.Ledger{
 			Usage: accounting.Usage{InputTokens: 4, OutputTokens: 1, Status: accounting.UsageComplete}, Cost: accounting.ExactCost(0.01, "reported"),
 		},

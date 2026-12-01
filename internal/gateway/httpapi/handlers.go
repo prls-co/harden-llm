@@ -166,8 +166,8 @@ func (api *API) chatCompletions(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	var body any = response
-	if result.NativeResponse != nil {
-		body = nativeChatBody(result.NativeResponse, response)
+	if response.native != nil {
+		body = response.native
 	}
 	writeCacheStatus(writer, result)
 	if input.Stream {
@@ -179,7 +179,7 @@ func (api *API) chatCompletions(writer http.ResponseWriter, request *http.Reques
 			return
 		}
 		tracked.project(body)
-		api.streamChat(writer, request, response, result.NativeResponse)
+		api.streamChat(writer, request, response, includeUsage)
 		return
 	}
 	tracked.project(body)

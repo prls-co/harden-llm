@@ -15,6 +15,7 @@ import (
 
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/api"
+	"github.com/prls-co/harden-llm/httpclient"
 	"github.com/prls-co/harden-llm/stateful"
 )
 
@@ -131,10 +132,55 @@ func TestOpenAIContractNativeResponseReplay(t *testing.T) {
 			if calls.Load() != 1 || cache.writes != 1 || stream.Header().Get("Cache-Status") != "harden-llm; hit" {
 				t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
 			}
-			for _, record := range cache.records {
+			for key, record := range cache.records {
 				if strings.Contains(string(record.ProviderResult), "opaque_marker") || strings.Contains(string(record.ProviderResult), "spoof") {
 					t.Fatal("cached excluded provider fields")
 				}
+				rejectReplay := func(t *testing.T, native map[string]any) {
+					t.Helper()
+					projection := decode(string(record.ProviderResult))
+					projection["nativeResponse"] = native
+					body, err := json.Marshal(projection)
+					if err != nil {
+						t.Fatal(err)
+					}
+					corrupt := record
+					corrupt.ProviderResult = body
+					cache.records[key] = corrupt
+					for _, stream := range []bool{false, true} {
+						body := fmt.Sprintf(`{"model":"fixture",%s,"stream":%t,"harden":{"cache":"cache","diagnostics":true}}`, tc.input, stream)
+						failed := postOrdinary(gateway, tc.path, body)
+						if failed.Code != http.StatusBadGateway || strings.Contains(failed.Body.String(), "private text") ||
+							strings.Contains(failed.Body.String(), "response.completed") || strings.Contains(failed.Body.String(), "data: ") ||
+							calls.Load() != 1 || cache.writes != 1 {
+							t.Fatalf("corrupted replay stream=%t HTTP %d body=%s calls=%d writes=%d", stream, failed.Code, failed.Body, calls.Load(), cache.writes)
+						}
+					}
+				}
+				native := decode(string(record.ProviderResult))["nativeResponse"].(map[string]any)
+				if tc.protocol == "responses" {
+					native["output_text"] = "contradictory private text"
+				} else {
+					choices := native["choices"].([]any)
+					for _, invalid := range []struct {
+						name    string
+						choices any
+					}{
+						{"two choices", append(choices, decode(`{"index":1,"finish_reason":"stop","message":{"role":"assistant","content":"second private text"}}`))},
+						{"zero choices", []any{}}, {"null choices", nil}, {"invalid choices type", "invalid"},
+					} {
+						t.Run(invalid.name, func(t *testing.T) {
+							native["choices"] = invalid.choices
+							rejectReplay(t, native)
+						})
+					}
+					delete(native, "choices")
+					t.Run("missing choices", func(t *testing.T) { rejectReplay(t, native) })
+					t.Run("empty envelope", func(t *testing.T) { rejectReplay(t, map[string]any{}) })
+					native["choices"] = choices
+					choices[0].(map[string]any)["message"].(map[string]any)["content"] = "contradictory private text"
+				}
+				rejectReplay(t, native)
 			}
 		})
 	}
@@ -157,5 +203,143 @@ func TestResponsesSummaryOnIncompatibleTarget(t *testing.T) {
 	w := postOrdinary(gateway, "/v1/responses", `{"model":"fixture","input":"hi","reasoning":{"summary":"auto"},"harden":{"cache":"cache"}}`)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"reasoning.summary"`) || calls.Load() != 0 || cache.reads != 0 || cache.writes != 0 {
 		t.Fatalf("incompatible target: %d %s, dispatch=%d cache=%d/%d", w.Code, w.Body, calls.Load(), cache.reads, cache.writes)
+	}
+}
+
+func TestOpenAIContractStructuredAliasDelivery(t *testing.T) {
+	const schema = `{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}`
+	const compact = `{"n":9007199254740993}`
+	const spaced = `{ "n": 9007199254740993 }`
+	for _, tc := range []struct{ name, parts, aggregate, wantParts, wantAggregate string }{
+		{"parsed twice", `[{"parsed":` + compact + `},{"json":` + compact + `}]`, "", compact, compact},
+		{"original aggregate", `[{"parsed":` + compact + `}]`, spaced, spaced, spaced},
+		{"empty fragment with fillable parsed part", `[{"text":""},{"parsed":` + compact + `}]`, "", compact, compact},
+		{"opaque future part alongside parsed answer", `[{"type":"future_part","text":"metadata","json":false,"content":{"vendor":true}},{"parsed":` + compact + `}]`, "", compact, compact},
+		{"multipart aliases", `[{"parsed":` + compact + `,"content":"{ \"n\": "},{"text":"9007199254740993 }"}]`, "", spaced, spaced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				body := map[string]any{"status": "completed", "output": []any{map[string]any{"type": "message", "content": json.RawMessage(tc.parts)}}}
+				if tc.aggregate != "" {
+					body["output_text"] = tc.aggregate
+				}
+				json.NewEncoder(w).Encode(body)
+			}))
+			t.Cleanup(upstream.Close)
+			opts := contractClientOptions(upstream)
+			cache := &countedContractCache{projectionCache: projectionCache{records: map[string]hardenllm.CacheRecord{}}}
+			opts.Cache = cache
+			client, err := stateful.NewClient(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gateway := newContractAPI(t, upstream)
+			gateway.clientForKey = func(string) (*hardenllm.Client, error) { return client, nil }
+			input := `{"model":"fixture","input":"hello","harden":{"cache":"cache"},"text":{"format":{"type":"json_schema","name":"result","strict":true,"schema":` + schema + `}}`
+			buffered := postOrdinary(gateway, "/v1/responses", input+"}")
+			var resp httpclient.ResponsesOutput
+			if buffered.Code != 200 || json.Unmarshal(buffered.Body.Bytes(), &resp) != nil {
+				t.Fatalf("buffered %d %s", buffered.Code, buffered.Body)
+			}
+			if tc.name == "opaque future part alongside parsed answer" && !strings.Contains(buffered.Body.String(), `"content":{"vendor":true}`) {
+				t.Fatal("lost the future part extension")
+			}
+			server := httptest.NewServer(gateway.Handler())
+			t.Cleanup(server.Close)
+			typed, err := httpclient.New(httpclient.Config{BaseURL: server.URL, APIKey: proxyTestToken, HTTPClient: server.Client()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := typed.Responses(t.Context(), httpclient.ResponsesInput{Model: "fixture", Input: []httpclient.ResponseMessage{{Role: "user", Content: "hello"}}, Text: httpclient.ResponseText{Format: httpclient.ResponseFormat{Type: "json_schema", Name: "result", Schema: json.RawMessage(schema), Strict: true}}, Harden: httpclient.ResponseControls{Cache: hardenllm.CacheModeCache, Diagnostics: true}})
+			if err != nil || got.OutputText != tc.wantAggregate {
+				t.Fatalf("typed output=%q err=%v", got.OutputText, err)
+			}
+			var text strings.Builder
+			for _, p := range resp.Output[0].Content {
+				if p.Type == "output_text" {
+					text.WriteString(p.Text)
+				}
+			}
+			if text.String() != tc.wantParts || resp.OutputText != tc.wantAggregate {
+				t.Fatalf("parts=%q aggregate=%q", text.String(), resp.OutputText)
+			}
+			sse := postOrdinary(gateway, "/v1/responses", input+`,"stream":true}`)
+			text.Reset()
+			var completed httpclient.ResponsesOutput
+			for _, line := range strings.Split(sse.Body.String(), "\n") {
+				if data, ok := strings.CutPrefix(line, "data: "); ok {
+					var event struct {
+						Type, Delta string
+						Response    httpclient.ResponsesOutput
+					}
+					if json.Unmarshal([]byte(data), &event) != nil {
+						continue
+					}
+					switch event.Type {
+					case "response.output_text.delta":
+						text.WriteString(event.Delta)
+					case "response.completed":
+						completed = event.Response
+					}
+				}
+			}
+			if text.String() != tc.wantParts || completed.OutputText != tc.wantAggregate || calls.Load() != 1 || cache.writes != 1 {
+				t.Fatalf("stream=%q aggregate=%q calls=%d writes=%d", text.String(), completed.OutputText, calls.Load(), cache.writes)
+			}
+		})
+	}
+}
+
+func TestOpenAIContractSparseChatProjection(t *testing.T) {
+	const reply = `{"choices":[{"finish_reason":"stop","message":{"content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}`
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, reply) }))
+	t.Cleanup(upstream.Close)
+	opts := contractClientOptions(upstream)
+	opts.Connections[0].Protocol = "chat-completions"
+	opts.Cache = &projectionCache{records: map[string]hardenllm.CacheRecord{}}
+	c, err := stateful.NewClient(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := newContractAPI(t, upstream)
+	gateway.clientForKey = func(string) (*hardenllm.Client, error) { return c, nil }
+	const input = `{"model":"fixture","messages":[{"role":"user","content":"hello"}],"harden":{"cache":"cache"}`
+	var body struct {
+		ID, Model string
+		Created   int64
+		Choices   []struct {
+			Finish string `json:"finish_reason"`
+		}
+	}
+	w := postOrdinary(gateway, "/v1/chat/completions", input+"}")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body.Choices) != 1 || body.Choices[0].Finish != "stop" || body.ID == "" || body.Created == 0 || body.Model != "fixture" {
+		t.Fatalf("buffered %d %s", w.Code, w.Body)
+	}
+	w = postOrdinary(gateway, "/v1/chat/completions", input+`,"stream":true}`)
+	terminal := ""
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		if data, ok := strings.CutPrefix(line, "data: "); ok && data != "[DONE]" {
+			var chunk struct {
+				ID, Model string
+				Created   int64
+				Choices   []struct {
+					Finish string `json:"finish_reason"`
+				}
+			}
+			if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+				t.Fatal(err)
+			}
+			if chunk.ID != body.ID || chunk.Created != body.Created || chunk.Model != body.Model {
+				t.Fatalf("chunk identity %s", data)
+			}
+			if len(chunk.Choices) > 0 && chunk.Choices[0].Finish != "" {
+				terminal = chunk.Choices[0].Finish
+			}
+		}
+	}
+	if terminal != "stop" {
+		t.Fatalf("stream finish reason = %q", terminal)
 	}
 }

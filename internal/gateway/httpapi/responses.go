@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"unicode/utf8"
 
@@ -14,13 +15,14 @@ import (
 )
 
 type chatCompletionResponse struct {
-	ID      string                 `json:"id"`
+	ID      any                    `json:"id"`
 	Object  string                 `json:"object"`
-	Created int64                  `json:"created"`
-	Model   string                 `json:"model"`
+	Created any                    `json:"created"`
+	Model   any                    `json:"model"`
 	Choices []chatCompletionChoice `json:"choices"`
-	Usage   *chatCompletionUsage   `json:"usage,omitempty"`
-	Harden  map[string]any         `json:"harden,omitempty"`
+	Usage   any                    `json:"usage,omitempty"`
+	native  map[string]any
+	Harden  map[string]any `json:"harden,omitempty"`
 }
 
 type chatCompletionChoice struct {
@@ -64,7 +66,7 @@ func chatResponse(model string, result hardenllm.Result, created int64, includeU
 		return chatCompletionResponse{}, err
 	}
 	message := chatMessageOutput{Role: "assistant"}
-	message.Annotations = annotations(result, content, chatCitation)
+
 	if content != "" || len(calls) == 0 {
 		message.Content = content
 	}
@@ -82,7 +84,9 @@ func chatResponse(model string, result hardenllm.Result, created int64, includeU
 		Choices: []chatCompletionChoice{{Index: 0, Message: message, FinishReason: finish}},
 	}
 	if includeUsage {
-		response.Usage = chatUsage(result.Accounting.Result.Usage)
+		if usage := chatUsage(result.Accounting.Result.Usage); usage != nil {
+			response.Usage = usage
+		}
 	}
 	if diagnostics {
 		response.Harden = hardenExtension(result)
@@ -90,7 +94,49 @@ func chatResponse(model string, result hardenllm.Result, created int64, includeU
 	if err := validateHardenSize(response.Harden); err != nil {
 		return chatCompletionResponse{}, err
 	}
+	var originalAnnotations []any
+	if result.NativeResponse != nil {
+		native := maps.Clone(result.NativeResponse)
+		for key, value := range map[string]any{"id": response.ID, "object": response.Object, "model": response.Model, "created": response.Created} {
+			fillField(native, key, value)
+		}
+		response.ID, response.Created, response.Model = native["id"], native["created"], native["model"]
+		choices := native["choices"].([]any)
+		choice := maps.Clone(choices[0].(map[string]any))
+		msg := maps.Clone(choice["message"].(map[string]any))
+		native["choices"] = []any{choice}
+		choice["message"] = msg
+		fillField(choice, "index", 0)
+		fillField(choice, "finish_reason", finish)
+		response.Choices[0].FinishReason = choice["finish_reason"].(string)
+		fillField(msg, "role", "assistant")
+		originalAnnotations, _ = msg["annotations"].([]any)
+		if usage, present := native["usage"]; present {
+			response.Usage = usage
+		} else if response.Usage != nil {
+			native["usage"] = response.Usage
+		}
+		delete(native, "harden")
+		if diagnostics {
+			native["harden"] = response.Harden
+		}
+		response.native = native
+		effective := chatAnnotations(originalAnnotations, result, content)
+		if len(effective) > 0 || originalAnnotations != nil {
+			msg["annotations"] = effective
+		}
+		response.Choices[0].Message.Annotations = effective
+	} else {
+		response.Choices[0].Message.Annotations = annotations(result, content, chatCitation)
+	}
 	return response, nil
+}
+
+func ownedObject(original map[string]any) map[string]any {
+	if original == nil {
+		return make(map[string]any)
+	}
+	return maps.Clone(original)
 }
 
 // Native maps are owned by this delivery. Preserve provider values and fill only
@@ -99,26 +145,6 @@ func fillField(object map[string]any, key string, value any) {
 	if _, present := object[key]; !present {
 		object[key] = value
 	}
-}
-
-func nativeChatBody(native map[string]any, projected chatCompletionResponse) map[string]any {
-	fillField(native, "id", projected.ID)
-	fillField(native, "model", projected.Model)
-	fillField(native, "created", projected.Created)
-	fillField(native, "object", projected.Object)
-	choices, _ := native["choices"].([]any)
-	if len(choices) == 1 {
-		if choice, ok := choices[0].(map[string]any); ok {
-			fillField(choice, "index", 0)
-			if message, ok := choice["message"].(map[string]any); ok {
-				fillField(message, "role", "assistant")
-			}
-		}
-	}
-	if projected.Harden != nil {
-		native["harden"] = projected.Harden
-	}
-	return native
 }
 
 func outputItemID(id, prefix, callID string, index int) string {
@@ -141,32 +167,43 @@ func searchCallItems(result hardenllm.Result, includeSources bool) []any {
 	if result.Search == nil {
 		return items
 	}
-	for index, call := range result.Search.Calls {
-		item := map[string]any{"id": outputItemID(call.ID, "ws", projectionCallID(result), index), "type": "web_search_call", "status": call.Status}
-		if call.Action != nil {
-			a := call.Action
-			action := map[string]any{"type": a.Type}
-			if a.Query != "" {
-				action["query"] = a.Query
-			}
-			if a.URL != "" {
-				action["url"] = a.URL
-			}
-			if a.Pattern != "" {
-				action["pattern"] = a.Pattern
-			}
-			if includeSources {
-				sources := make([]any, 0, len(call.Sources))
-				for _, s := range call.Sources {
-					sources = append(sources, map[string]any{"type": "url", "url": s.URL})
-				}
-				action["sources"] = sources
-			}
-			item["action"] = action
-		}
-		items = append(items, item)
+	for index := range result.Search.Calls {
+		items = append(items, searchCallItem(nil, result, index, includeSources))
 	}
 	return items
+}
+
+// A search call owns its published identity and action fields. All other
+// provider extension keys stay with their original validated occurrence.
+func searchCallItem(original map[string]any, result hardenllm.Result, index int, includeSources bool) map[string]any {
+	call := result.Search.Calls[index]
+	item := ownedObject(original)
+	item["id"] = outputItemID(call.ID, "ws", projectionCallID(result), index)
+	item["type"], item["status"] = "web_search_call", call.Status
+	if call.Action == nil {
+		delete(item, "action")
+		return item
+	}
+	raw, _ := item["action"].(map[string]any)
+	action := ownedObject(raw)
+	item["action"] = action
+	action["type"] = call.Action.Type
+	for key, value := range map[string]string{"query": call.Action.Query, "url": call.Action.URL, "pattern": call.Action.Pattern} {
+		if value != "" {
+			action[key] = value
+		} else {
+			delete(action, key)
+		}
+	}
+	delete(action, "sources")
+	if includeSources {
+		sources := make([]any, 0, len(call.Sources))
+		for _, s := range call.Sources {
+			sources = append(sources, map[string]any{"type": "url", "url": s.URL})
+		}
+		action["sources"] = sources
+	}
+	return item
 }
 
 func annotations(result hardenllm.Result, text string, shape func(hardenllm.SearchCitation) any) []any {
@@ -178,10 +215,17 @@ func annotations(result hardenllm.Result, text string, shape func(hardenllm.Sear
 	if hex.EncodeToString(sum[:]) != result.Search.CitationTextSHA256 {
 		return output
 	}
+	length := utf8.RuneCountInString(text)
 	for _, citation := range result.Search.Citations {
-		output = append(output, shape(citation))
+		if citation.StartIndex >= 0 && citation.EndIndex > citation.StartIndex && citation.EndIndex <= length {
+			output = append(output, shape(citation))
+		}
 	}
 	return output
+}
+
+func chatAnnotations(native []any, result hardenllm.Result, content string) []any {
+	return append(slices.Clone(native), annotations(result, content, chatCitation)...)
 }
 
 func responsesCitation(c hardenllm.SearchCitation) any {
@@ -197,10 +241,7 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 	if err != nil {
 		return nil, err
 	}
-	response := maps.Clone(result.NativeResponse)
-	if response == nil {
-		response = make(map[string]any)
-	}
+	response := ownedObject(result.NativeResponse)
 	fillField(response, "id", "resp_"+projectionCallID(result))
 	fillField(response, "object", "response")
 	fillField(response, "created_at", created)
@@ -214,6 +255,8 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 		}
 	}
 	if items, ok := response["output"].([]any); ok {
+		items = slices.Clone(items)
+		response["output"] = items
 		if err := completeNativeItems(items, result, includeSources, content); err != nil {
 			return nil, err
 		}
@@ -243,8 +286,62 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 	return response, nil
 }
 
+// Materialize parsed-only answers once while retaining original text fragments and aliases.
+func materializeNativeText(items []any, text string) {
+	var firstParsed map[string]any
+	hasText := false
+	for _, raw := range items {
+		item, _ := raw.(map[string]any)
+		if kind := item["type"]; kind != nil && kind != "message" {
+			continue
+		}
+		parts, _ := item["content"].([]any)
+		for _, rawPart := range parts {
+			part, _ := rawPart.(map[string]any)
+			if kind, present := part["type"]; present && kind != "output_text" {
+				continue
+			}
+			if alias, ok := part["content"].(string); ok && part["text"] == nil {
+				part["text"] = alias
+			}
+			if fragment, ok := part["text"].(string); ok {
+				hasText = hasText || fragment != ""
+			} else if part["parsed"] != nil || part["json"] != nil {
+				if firstParsed == nil {
+					firstParsed = part
+				}
+				part["text"] = ""
+			}
+		}
+	}
+	if !hasText && firstParsed != nil {
+		firstParsed["text"] = text
+	}
+}
+
 func completeNativeItems(items []any, result hardenllm.Result, includeSources bool, text string) error {
-	calls := searchCallItems(result, includeSources)
+	// Only known message contents and function-call fields are changed below.
+	for i, raw := range items {
+		item, _ := raw.(map[string]any)
+		switch item["type"] {
+		case "message", nil:
+			item = maps.Clone(item)
+			items[i] = item
+			if parts, ok := item["content"].([]any); ok {
+				parts = slices.Clone(parts)
+				item["content"] = parts
+				for j, rawPart := range parts {
+					if part, ok := rawPart.(map[string]any); ok {
+						parts[j] = maps.Clone(part)
+					}
+				}
+			}
+		case "function_call":
+			items[i] = maps.Clone(item)
+		}
+	}
+	materializeNativeText(items, text)
+	projected := false
 	callIndex := 0
 	for i, raw := range items {
 		item, ok := raw.(map[string]any)
@@ -270,11 +367,12 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 				}
 				if part["type"] == "output_text" {
 					fillField(part, "annotations", []any{})
-					if result.Search != nil {
-						part["annotations"] = []any{}
-						if part["text"] == text {
-							part["annotations"] = annotations(result, text, responsesCitation)
+					if !projected && part["text"] == text {
+						if canonical := annotations(result, text, responsesCitation); len(canonical) != 0 {
+							original, _ := part["annotations"].([]any)
+							part["annotations"] = append(slices.Clone(original), canonical...)
 						}
+						projected = true
 					}
 				}
 			}
@@ -282,16 +380,11 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 			fillField(item, "id", outputItemID("", "fc", projectionCallID(result), i))
 			fillField(item, "status", "completed")
 		case "web_search_call":
-			if callIndex < len(calls) {
-				canonical := calls[callIndex].(map[string]any)
-				fillField(item, "id", canonical["id"])
-				if action, ok := canonical["action"].(map[string]any); ok {
-					if original, ok := item["action"].(map[string]any); ok {
-						maps.Copy(original, action)
-					}
-				}
-				callIndex++
+			if result.Search == nil || callIndex >= len(result.Search.Calls) {
+				return errors.New("missing search call evidence")
 			}
+			items[i] = searchCallItem(item, result, callIndex, includeSources)
+			callIndex++
 		}
 	}
 	return nil

@@ -82,6 +82,8 @@ type preparedRequest struct {
 	nativeResponse bool
 }
 
+func (request preparedRequest) PermitsNativeResponse() bool { return request.nativeResponse }
+
 // NewRouter creates a router with one hardened, reusable egress client.
 func NewRouter(config Config) (*Router, error) {
 	guard, err := newEndpointGuard(config.EndpointPolicy)
@@ -118,12 +120,13 @@ func NewRouter(config Config) (*Router, error) {
 // origin-bound request. No credential is placed in the operation descriptor.
 func (router *Router) Prepare(ctx context.Context, connection runtime.Connection, credential runtime.Credential, call runtime.Call) (runtime.PreparedOperation, error) {
 	if router == nil || router.client == nil || router.guard == nil {
-		return runtime.PreparedOperation{}, errors.New("providers: router is not initialized")
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: errors.New("providers: router is not initialized")}
 	}
 	if err := validateConnection(connection, call); err != nil {
 		return runtime.PreparedOperation{}, err
 	}
-	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeWebSearchEnabled(connection, call)) && len(call.WebSearchTool) > 0 {
+	nativeSearch := nativeWebSearchEnabled(connection, call)
+	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeSearch) && len(call.WebSearchTool) > 0 {
 		var tool map[string]json.RawMessage
 		if err := json.Unmarshal(call.WebSearchTool, &tool); err != nil {
 			return runtime.PreparedOperation{}, &retry.ValidationError{Field: "tools", Message: "invalid web search tool"}
@@ -140,14 +143,14 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	}
 	identity, requestURL, err := endpointURL(connection.BaseURL, connection.APIInferenceType, path)
 	if err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	if _, err = router.guard.validateURL(requestURL.String()); err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	headers, err := providerHeaders(connection.APIInferenceType, credential)
 	if err != nil {
-		return runtime.PreparedOperation{}, err
+		return runtime.PreparedOperation{}, &runtime.ConfigurationError{Err: err}
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -160,7 +163,10 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	// The same upstream payload can serve translated, batch, or reference requests.
 	nativeResponse := call.OptionProtocol == connection.APIInferenceType && (path == "/responses" || path == "/chat/completions") && call.Repair == nil
 	version := responseProjectionVersion
-	if nativeResponse {
+	if nativeResponse && path == "/responses" && nativeSearch {
+		// Older native search records can retain an aggregate containing preliminary text.
+		version = "v8-native-search"
+	} else if nativeResponse {
 		version = "v7-native"
 	}
 	operation := cachekey.Operation{
@@ -176,15 +182,16 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	}
 	request := preparedRequest{
 		url: requestURL, headers: headers, body: body, provider: provider, protocol: protocol,
-		callType: call.CallType, timeout: timeout, operation: operation, nativeResponse: nativeResponse,
+		callType: call.CallType, timeout: timeout, operation: operation,
 		webSearch: fallbackWebSearch(connection, call),
 	}
 	if searchRequested(call) {
 		request.searchMode = "jina"
-		if nativeWebSearchEnabled(connection, call) {
+		if nativeSearch {
 			request.searchMode = "native"
 		}
 	}
+	request.nativeResponse = nativeResponse && request.searchMode != "jina"
 	return runtime.PreparedOperation{Operation: operation, Opaque: request}, nil
 }
 
@@ -895,12 +902,12 @@ func validateConnection(connection runtime.Connection, call runtime.Call) error 
 		return errors.New("providers: connection ID and model ID are required")
 	}
 	if strings.TrimSpace(connection.BaseURL) == "" {
-		return errors.New("providers: connection base URL is required")
+		return &runtime.ConfigurationError{Err: errors.New("providers: connection base URL is required")}
 	}
 	switch connection.APIInferenceType {
 	case "responses", "chat-completions", "gemini-generate-content", "anthropic-messages":
 	default:
-		return fmt.Errorf("providers: unsupported API inference type %q", connection.APIInferenceType)
+		return &runtime.ConfigurationError{Err: fmt.Errorf("providers: unsupported API inference type %q", connection.APIInferenceType)}
 	}
 	if call.CallType != "text" && call.CallType != "structured" {
 		return fmt.Errorf("providers: unsupported call type %q", call.CallType)

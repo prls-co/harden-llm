@@ -1,0 +1,201 @@
+package runtime
+
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-403
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/prls-co/harden-llm/internal/cachekey"
+	"github.com/prls-co/harden-llm/internal/retry"
+)
+
+func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
+	t.Parallel()
+	message := func(text string, phase string) map[string]any {
+		return map[string]any{"type": "message", "phase": phase, "content": []any{
+			map[string]any{"type": "output_text", "text": text},
+		}}
+	}
+	tool := AssistantToolCall{ID: "call_native", ItemID: "fc_native", Type: "function", Function: FunctionCall{Name: "lookup", Arguments: `{"id":1}`}}
+	toolItem := func(args string) map[string]any {
+		return map[string]any{"type": "function_call", "id": tool.ItemID, "call_id": tool.ID, "name": tool.Function.Name, "arguments": args}
+	}
+	assistant := AssistantOutput{Content: "answer", ToolCalls: []AssistantToolCall{tool}}
+	structured := map[string]any{"id": json.Number("9007199254740993")}
+	const structuredText = ` {"id": 9007199254740993} `
+	for _, tc := range []struct {
+		name       string
+		output     any
+		text       string
+		native     map[string]any
+		search     *SearchResult
+		structured bool
+		protocol   string
+		reject     bool
+	}{
+		{name: "unknown native protocol", protocol: "other", output: "a", native: map[string]any{"output_text": "a"}, reject: true},
+		{name: "nonterminal native message", output: "a", native: map[string]any{"output": []any{map[string]any{"type": "message", "status": "in_progress", "content": []any{map[string]any{"text": "a"}}}}}, reject: true},
+		{name: "wrong role", protocol: "chat-completions", output: "a", native: map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "user", "content": "a"}}}}, reject: true},
+		{name: "nonzero choice", protocol: "chat-completions", output: "a", native: map[string]any{"choices": []any{map[string]any{"index": 1, "message": map[string]any{"content": "a"}}}}, reject: true},
+		{name: "unfinished choice", protocol: "chat-completions", output: "a", native: map[string]any{"choices": []any{map[string]any{"finish_reason": "length", "message": map[string]any{"content": "a"}}}}, reject: true},
+		{name: "no native map conflicting assistant text", output: "answer", text: "different", reject: true},
+		{name: "empty supplied output", output: "answer", native: map[string]any{"output": []any{}}, reject: true},
+		{name: "explicit null aggregate", output: "answer", native: map[string]any{"output_text": nil}, reject: true},
+		{name: "failed sparse response", output: "answer", native: map[string]any{"status": "failed"}, reject: true},
+		{name: "incomplete details", output: "answer", native: map[string]any{"status": "completed", "incomplete_details": map[string]any{"reason": "max_output_tokens"}}, reject: true},
+		{name: "typed assistant missing calls in native message", output: assistant, native: map[string]any{"output": []any{message("answer", "")}}, reject: true},
+		{name: "content only typed assistant", output: AssistantOutput{Content: "answer"}, native: map[string]any{"output": []any{message("answer", "")}}},
+		{name: "parsed aliases conflict", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured, "json": false}}}}}, reject: true},
+		{name: "explicit null message discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": nil, "content": []any{map[string]any{"text": "answer"}}}}}, reject: true},
+		{name: "explicit null part discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": nil, "text": "answer"}}}}}, reject: true},
+		{name: "unknown part cannot supply the answer", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": "future_part", "text": "answer"}}}}}, reject: true},
+		{name: "parsed value contradicts explicitly empty display", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": "output_text", "text": "", "parsed": structured}}}}}, reject: true},
+		{name: "trailing refusal after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}, map[string]any{"type": "refusal"}}}}}, reject: true},
+		{name: "trailing malformed function after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}}}, map[string]any{"type": "function_call"}}}, reject: true},
+		{name: "sparse alias and extension", output: "answer", native: map[string]any{
+			"model": "upstream-model", "extension": map[string]any{"n": json.Number("9007199254740993")},
+		}},
+		{name: "aggregate selects answer across several items", output: "answer", native: map[string]any{
+			"output_text": "answer", "output": []any{message("commentary", "commentary"), message("answer", "final_answer")},
+		}},
+		{name: "native search selects final message", output: "answer", search: nativeSearchFixture(), native: map[string]any{
+			"output_text": "answer", "output": []any{message("commentary", "commentary"), message("answer", "final_answer")},
+		}},
+		{name: "native search rejects contradictory aggregate", output: "answer", search: nativeSearchFixture(), reject: true, native: map[string]any{
+			"output_text": "commentary", "output": []any{message("commentary", "commentary"), message("answer", "final_answer")},
+		}},
+		{name: "typed assistant and tool call", output: assistant, native: map[string]any{
+			"output_text": "answer", "output": []any{message("answer", ""), toolItem(tool.Function.Arguments)},
+		}},
+		{name: "contradictory tool arguments", output: assistant, reject: true, native: map[string]any{
+			"output_text": "answer", "output": []any{message("answer", ""), toolItem(`{"id":2}`)},
+		}},
+		{name: "structured JSON equivalence keeps the original text", output: structured, text: structuredText, structured: true, native: map[string]any{
+			"output_text": `{"id":9007199254740993.0}`, "output": []any{message(structuredText, "")},
+		}},
+		{name: "structured comparison preserves number precision", output: structured, text: structuredText, structured: true, reject: true, native: map[string]any{
+			"output_text": `{"id":9007199254740992}`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := Call{CallType: "text", ModelID: "fixture"}
+			policy := retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}}
+			if tc.structured {
+				call.CallType = "structured"
+				call.ValidateStructured = func(any) error { return nil }
+			}
+			cache := &singleEntryCache{}
+			result := progressResult(tc.output, StreamDiagnostics{}, 1)
+			result.AssistantText, result.NativeResponse, result.Search = tc.text, tc.native, tc.search
+			invocation := Invocation{
+				Binding: ResolvedConnection{Connection: progressConnection("primary")},
+				Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache},
+			}
+			if tc.protocol != "" {
+				invocation.Binding.Connection.APIInferenceType = tc.protocol
+			}
+			config := retry.Config{Policy: policy}
+			executor := newScriptedExecutor(t, "v1", scriptedAttempt{result: result})
+			fresh, err := Execute(t.Context(), executor, call, config, invocation)
+			if tc.reject {
+				var providerError *retry.ProviderError
+				if !errors.As(err, &providerError) || providerError.Code != "NATIVE_OUTPUT_INVALID" || cache.writes != 0 || fresh.Output != nil {
+					t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
+				}
+				cache.hash, cache.version, cache.found = fresh.Cache.OperationHash, fresh.Cache.Version, true
+				cache.record = CachedResult{ProviderResult: result, GenerationTarget: fresh.GenerationTarget, Producer: fresh.GenerationTarget, CompletedBy: "generation"}
+				got, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
+				if !errors.Is(err, ErrCacheIntegrity) || cache.writes != 0 || got.Output != nil || got.Cache.Served {
+					t.Fatalf("cached rejected result=%v err=%v", got.Output, err)
+				}
+				return
+			}
+			if err != nil || cache.writes != 1 || fresh.AssistantText != tc.text {
+				t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
+			}
+			cache.found = true
+			replay, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
+			if err != nil || !replay.Cache.Served || replay.AssistantText != tc.text {
+				t.Fatalf("replay=%#v err=%v", replay, err)
+			}
+		})
+	}
+}
+
+// TEST-224. Cache admission must use the newly prepared rerun, even if an
+// earlier branch of the same execution used a different delivery route.
+type nativeRoute bool
+
+func (r nativeRoute) PermitsNativeResponse() bool { return bool(r) }
+
+type branchRouteExecutor struct {
+	*scriptedExecutor
+	nativeModel string
+}
+
+func (e branchRouteExecutor) Prepare(ctx context.Context, c Connection, k Credential, call Call) (PreparedOperation, error) {
+	op, err := e.scriptedExecutor.Prepare(ctx, c, k, call)
+	op.Opaque = nativeRoute(call.ModelID == e.nativeModel)
+	return op, err
+}
+
+func TestNativeAdmissionOnRerunAndRepair(t *testing.T) {
+	call := decisionCall()
+	conn := progressConnection("primary")
+	for _, tc := range []struct {
+		name              string
+		repair, permitted bool
+	}{
+		{"eligible rerun", false, true}, {"ineligible rerun", false, false}, {"repair on matching route", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := retry.RecoveryTarget{Source: "model", ModelID: "next-model"}
+			policy := retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}}
+			if tc.repair {
+				policy.JSONRepair = &retry.RepairPlan{Initial: next}
+			} else {
+				policy.Rerun = &retry.RerunPlan{Target: next}
+			}
+			config := retry.Config{Policy: policy}
+			nativeModel := call.ModelID
+			if tc.permitted {
+				nativeModel = next.ModelID
+			}
+			first := scriptedAttempt{result: progressResult(map[string]any{"ok": false}, StreamDiagnostics{}, 1)}
+			result := progressResult(map[string]any{"ok": true}, StreamDiagnostics{}, 1)
+			result.NativeResponse = map[string]any{"output_text": `{"ok":true}`}
+			executor := branchRouteExecutor{newScriptedExecutor(t, "fixture", first, scriptedAttempt{result: result}), nativeModel}
+			cache := &singleEntryCache{}
+			invocation := Invocation{Binding: ResolvedConnection{Connection: conn}, Cache: CacheOptions{Store: cache, Mode: cachekey.ModeCache}}
+			fresh, err := Execute(t.Context(), executor, call, config, invocation)
+			if executor.executes != 2 {
+				t.Fatalf("dispatches=%d error=%v", executor.executes, err)
+			}
+			if !tc.permitted || tc.repair {
+				var rejection *retry.ProviderError
+				if !errors.As(err, &rejection) || rejection.Code != "NATIVE_OUTPUT_INVALID" || fresh.Output != nil || cache.writes != 0 {
+					t.Fatalf("invalid native published: %v %v", fresh.Output, err)
+				}
+				return
+			}
+			if err != nil || fresh.NativeResponse == nil || cache.writes != 1 {
+				t.Fatalf("fresh native=%v, writes=%d, err=%v", fresh.NativeResponse, cache.writes, err)
+			}
+			cache.found = true
+			for _, readable := range []bool{true, false} {
+				model := nativeModel
+				if !readable {
+					model = call.ModelID
+				}
+				reader := branchRouteExecutor{newScriptedExecutor(t, "fixture", first), model}
+				hit, err := Execute(t.Context(), reader, call, config, invocation)
+				if reader.executes != 1 || cache.writes != 1 || (readable && (err != nil || !hit.Cache.Served || hit.NativeResponse == nil)) || (!readable && (!errors.Is(err, ErrCacheIntegrity) || hit.Cache.Served || hit.Output != nil)) {
+					t.Fatalf("readable=%v hit=%v error=%v", readable, hit.Cache, err)
+				}
+			}
+		})
+	}
+}

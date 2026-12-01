@@ -17,32 +17,33 @@ import (
 func TestProgressSnapshotContracts(t *testing.T) {
 	t.Run("simple execution snapshots stream and completed attempt", func(t *testing.T) {
 		connection := progressConnection("primary")
-		base := time.Now().Truncate(time.Millisecond)
-		deadline := base.Add(time.Hour)
-		ctx, cancel := context.WithDeadline(context.Background(), deadline)
-		defer cancel()
+		ctx, deadline, now := progressDeadline(t)
 		stream := StreamDiagnostics{ReceivedBytes: 5, EventCount: 2, OutputBytes: 3, OutputCodePoints: 2}
-		executor := &progressContractExecutor{outcomes: []progressContractOutcome{
-			{result: progressResult("done", stream, 7)},
-		}}
-		var snapshots []ProgressSnapshot
+		executor := newScriptedExecutor(t, "v1",
+			scriptedAttempt{result: progressResult("done", stream, 7)},
+		)
 		call := Call{
 			CallType: "text", ModelID: "primary-model", ReasoningEffort: "medium",
-			Context:  ObservabilityContext{RunID: "simple-run"},
-			Origin:   Origin{Client: "workspace", OperationID: "simple-operation"},
-			Progress: func(snapshot ProgressSnapshot) { snapshots = append(snapshots, snapshot) },
+			Context: ObservabilityContext{RunID: "simple-run"},
+			Origin:  Origin{Client: "workspace", OperationID: "simple-operation"},
 		}
+		readProgress := captureProgress(&call)
 		config := retry.Config{
 			Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}},
-			Now:    progressClock(base),
+			Now:    now,
 		}
 
-		record, err := Execute(ctx, executor, connection, progressCredential, call, config, nil,
-			cachekey.ModeOff, "v1", "simple-call", "simple-trace")
+		record, err := Execute(
+			ctx, executor, call, config, Invocation{
+				Binding: ResolvedConnection{Connection: connection, Credential: progressCredential},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "simple-call", TraceID: "simple-trace",
+			})
 		if err != nil || len(record.Attempts) != 1 || executor.executes != 1 {
 			t.Fatalf("record=%#v executes=%d error=%v", record, executor.executes, err)
 		}
 
+		snapshots := readProgress()
 		assertProgressEvents(t, snapshots, "simple-run", "simple-call", "simple-trace", []progressEventExpectation{
 			{eventType: "run.started", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", remaining: 3},
 			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, remaining: 3},
@@ -82,28 +83,30 @@ func TestProgressSnapshotContracts(t *testing.T) {
 
 	t.Run("explicit recovery snapshots follow active work identity", func(t *testing.T) {
 		connection := progressConnection("original")
-		base := time.Now().Truncate(time.Millisecond)
-		deadline := base.Add(time.Hour)
-		ctx, cancel := context.WithDeadline(context.Background(), deadline)
-		defer cancel()
+		ctx, deadline, now := progressDeadline(t)
 		firstStream := StreamDiagnostics{ReceivedBytes: 5, EventCount: 1, OutputBytes: 3, OutputCodePoints: 2}
-		secondStream := StreamDiagnostics{ReceivedBytes: 7, EventCount: 2, OutputBytes: 4, OutputCodePoints: 3}
-		executor := &progressContractExecutor{outcomes: []progressContractOutcome{
-			{result: progressResult(map[string]any{"answer": false}, firstStream, 2)},
-			{result: progressResult(map[string]any{"answer": true}, secondStream, 3)},
-		}}
-		var snapshots []ProgressSnapshot
+		firstOutputMs := int64(3)
+		secondStream := StreamDiagnostics{ReceivedBytes: 7, EventCount: 2, OutputBytes: 4, OutputCodePoints: 3, FirstOutputMs: &firstOutputMs}
+		executor := newScriptedExecutor(t, "v1",
+			scriptedAttempt{result: progressResult(map[string]any{"answer": false}, firstStream, 2)},
+			scriptedAttempt{result: progressResult(map[string]any{"answer": true}, secondStream, 3)},
+		)
 		call := progressStructuredCall("explicit-run")
-		call.Progress = func(snapshot ProgressSnapshot) { snapshots = append(snapshots, snapshot) }
+		readProgress := captureProgress(&call)
 		policy := progressExplicitPolicy()
-		config := retry.Config{Policy: policy, Now: progressClock(base)}
+		config := retry.Config{Policy: policy, Now: now}
 
-		record, err := Execute(ctx, executor, connection, progressCredential, call, config,
-			nil, cachekey.ModeOff, "v1", "explicit-call", "explicit-trace")
+		record, err := Execute(
+			ctx, executor, call, config, Invocation{
+				Binding: ResolvedConnection{Connection: connection, Credential: progressCredential},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "explicit-call", TraceID: "explicit-trace",
+			})
 		if err != nil || len(record.Attempts) != 2 || executor.executes != 2 {
 			t.Fatalf("record=%#v executes=%d error=%v", record, executor.executes, err)
 		}
 
+		snapshots := readProgress()
 		assertProgressEvents(t, snapshots, "explicit-run", "explicit-call", "explicit-trace", []progressEventExpectation{
 			{eventType: "run.started", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
 			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
@@ -135,10 +138,17 @@ func TestProgressSnapshotContracts(t *testing.T) {
 			snapshots[7].StopReason != "succeeded" {
 			t.Fatalf("attempt or terminal accounting snapshots = %#v", snapshots[3:])
 		}
-		originalProfile := record.Attempts[0].ConnectionID
-		snapshots[3].Attempts[0].ConnectionID = "mutated-snapshot"
-		if record.Attempts[0].ConnectionID != originalProfile {
-			t.Fatal("snapshot attempt slice aliases the execution record")
+		repair := &snapshots[6].Attempts[1]
+		originalStarted := *record.Attempts[1].StartedAt
+		repair.InputAttempts[0] = 99
+		*repair.StartedAt = time.Time{}
+		*repair.Stream.FirstOutputMs = 99
+		repair.Stream.OutputBytes = 99
+		for _, kept := range []AttemptRecord{record.Attempts[1], snapshots[7].Attempts[1]} {
+			if kept.InputAttempts[0] != 1 || !kept.StartedAt.Equal(originalStarted) ||
+				*kept.Stream.FirstOutputMs != 3 || kept.Stream.OutputBytes != 4 {
+				t.Fatalf("repair diagnostics were mutated by another snapshot: %#v", kept)
+			}
 		}
 	})
 
@@ -150,10 +160,13 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		simpleCall := Call{CallType: "text", Progress: func(snapshot ProgressSnapshot) {
 			simpleSnapshots = append(simpleSnapshots, snapshot)
 		}}
-		simpleExecutor := &progressContractExecutor{}
-		simpleRecord, simpleErr := Execute(simpleCtx, simpleExecutor, connection, progressCredential, simpleCall,
-			retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, nil,
-			cachekey.ModeOff, "v1", "simple-expired", "trace")
+		simpleExecutor := newScriptedExecutor(t, "v1")
+		simpleRecord, simpleErr := Execute(
+			simpleCtx, simpleExecutor, simpleCall, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, Invocation{
+				Binding: ResolvedConnection{Connection: connection, Credential: progressCredential},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "simple-expired", TraceID: "trace",
+			})
 		if !errors.Is(simpleErr, context.Canceled) || simpleExecutor.prepares != 0 {
 			t.Fatalf("simple expired call record=%#v prepares=%d error=%v", simpleRecord, simpleExecutor.prepares, simpleErr)
 		}
@@ -168,11 +181,14 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		explicitCall.Progress = func(snapshot ProgressSnapshot) {
 			explicitSnapshots = append(explicitSnapshots, snapshot)
 		}
-		explicitExecutor := &progressContractExecutor{}
+		explicitExecutor := newScriptedExecutor(t, "v1")
 		explicitConnection := progressConnection("original")
-		explicitRecord, explicitErr := Execute(explicitCtx, explicitExecutor, explicitConnection, progressCredential,
-			explicitCall, retry.Config{Policy: progressExplicitPolicy()}, nil,
-			cachekey.ModeOff, "v1", "explicit-expired", "trace")
+		explicitRecord, explicitErr := Execute(
+			explicitCtx, explicitExecutor, explicitCall, retry.Config{Policy: progressExplicitPolicy()}, Invocation{
+				Binding: ResolvedConnection{Connection: explicitConnection, Credential: progressCredential},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "explicit-expired", TraceID: "trace",
+			})
 		if !errors.Is(explicitErr, context.Canceled) || explicitExecutor.prepares != 0 || len(explicitSnapshots) != 0 {
 			t.Fatalf("explicit expired call record=%#v prepares=%d snapshots=%#v error=%v", explicitRecord, explicitExecutor.prepares, explicitSnapshots, explicitErr)
 		}
@@ -182,14 +198,19 @@ func TestProgressSnapshotContracts(t *testing.T) {
 	t.Run("terminal failure carries finalized stop reason", func(t *testing.T) {
 		connection := progressConnection("primary")
 		failure := errors.New("synthetic terminal failure")
-		executor := &progressContractExecutor{outcomes: []progressContractOutcome{{err: failure}}}
+		executor := newScriptedExecutor(t, "v1",
+			scriptedAttempt{err: failure},
+		)
 		var snapshots []ProgressSnapshot
 		call := Call{CallType: "text", Progress: func(snapshot ProgressSnapshot) {
 			snapshots = append(snapshots, snapshot)
 		}}
-		record, err := Execute(context.Background(), executor, connection, progressCredential, call,
-			retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, nil,
-			cachekey.ModeOff, "v1", "failed-call", "failed-trace")
+		record, err := Execute(
+			context.Background(), executor, call, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, Invocation{
+				Binding: ResolvedConnection{Connection: connection, Credential: progressCredential},
+				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
+				CallID:  "failed-call", TraceID: "failed-trace",
+			})
 		if !errors.Is(err, failure) || record.StopReason == "" {
 			t.Fatalf("record=%#v error=%v", record, err)
 		}
@@ -236,14 +257,20 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				ctx := context.Background()
-				cache := &progressContractCache{}
+				cache := &singleEntryCache{}
 				call := tc.call
 				config := retry.Config{Policy: tc.policy}
-				freshExecutor := &progressContractExecutor{outcomes: []progressContractOutcome{{
-					result: progressResult(tc.output, StreamDiagnostics{}, 1),
-				}}}
-				_, err := Execute(ctx, freshExecutor, tc.connection, progressCredential, call, config, cache,
-					cachekey.ModeCache, "v1", "fresh-call", "trace")
+				freshExecutor := newScriptedExecutor(t, "v1",
+					scriptedAttempt{
+						result: progressResult(tc.output, StreamDiagnostics{}, 1),
+					},
+				)
+				_, err := Execute(
+					ctx, freshExecutor, call, config, Invocation{
+						Binding: ResolvedConnection{Connection: tc.connection, Credential: progressCredential},
+						Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+						CallID:  "fresh-call", TraceID: "trace",
+					})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -251,9 +278,13 @@ func TestProgressSnapshotContracts(t *testing.T) {
 				cache.found = true
 				var snapshots []ProgressSnapshot
 				call.Progress = func(snapshot ProgressSnapshot) { snapshots = append(snapshots, snapshot) }
-				cacheExecutor := &progressContractExecutor{}
-				record, err := Execute(ctx, cacheExecutor, tc.connection, progressCredential, call, config, cache,
-					cachekey.ModeCache, "v1", "cached-call", "trace")
+				cacheExecutor := newScriptedExecutor(t, "v1")
+				record, err := Execute(
+					ctx, cacheExecutor, call, config, Invocation{
+						Binding: ResolvedConnection{Connection: tc.connection, Credential: progressCredential},
+						Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
+						CallID:  "cached-call", TraceID: "trace",
+					})
 				if err != nil || !record.Cache.Served || len(record.Attempts) != 0 || cacheExecutor.executes != 0 {
 					t.Fatalf("cache record=%#v executes=%d error=%v", record, cacheExecutor.executes, err)
 				}
@@ -281,34 +312,6 @@ type progressCounters struct {
 	codePoints int64
 }
 
-type progressContractOutcome struct {
-	result ProviderResult
-	err    error
-}
-
-type progressContractExecutor struct {
-	outcomes []progressContractOutcome
-	prepares int
-	executes int
-}
-
-func (executor *progressContractExecutor) Prepare(_ context.Context, connection Connection, _ Credential, call Call) (PreparedOperation, error) {
-	executor.prepares++
-	return PreparedOperation{Operation: fixtureOperation(connection, call.ModelID, "v1"), Opaque: call}, nil
-}
-
-func (executor *progressContractExecutor) Execute(_ context.Context, operation PreparedOperation) (ProviderResult, error) {
-	if executor.executes >= len(executor.outcomes) {
-		return ProviderResult{}, errors.New("unexpected progress contract execution")
-	}
-	outcome := executor.outcomes[executor.executes]
-	executor.executes++
-	if operation.StreamProgress != nil {
-		operation.StreamProgress(outcome.result.Stream)
-	}
-	return outcome.result, outcome.err
-}
-
 func progressConnection(id string) Connection {
 	return Connection{
 		ID: id, Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://fixture.example",
@@ -322,36 +325,7 @@ func progressResult(output any, stream StreamDiagnostics, inputTokens int64) Pro
 		ProviderDispatched: true,
 		Output:             output,
 		Stream:             stream,
-		Accounting: Ledger{
-			Usage: completeUsageWithoutTest(inputTokens, 0, 0, 1, 0),
-			Cost:  accounting.UnavailableCost(),
-		},
-	}
-}
-
-type progressContractCache struct {
-	writes  int
-	record  CachedResult
-	found   bool
-	hash    string
-	version string
-}
-
-func (cache *progressContractCache) Get(_ context.Context, hash, version string) (CachedResult, bool, error) {
-	return cache.record, cache.found && hash == cache.hash && version == cache.version, nil
-}
-
-func (cache *progressContractCache) Set(_ context.Context, hash, version string, result CachedResult) error {
-	cache.writes++
-	cache.record, cache.hash, cache.version = result, hash, version
-	return nil
-}
-
-func progressClock(base time.Time) func() time.Time {
-	calls := 0
-	return func() time.Time {
-		calls++
-		return base.Add(time.Duration(calls) * time.Millisecond)
+		Accounting:         fixtureLedger(inputTokens, 1, accounting.UnavailableCost()),
 	}
 }
 

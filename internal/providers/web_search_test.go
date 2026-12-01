@@ -88,6 +88,43 @@ func TestWebSearchRoutingAndCacheIdentity(t *testing.T) {
 	}
 }
 
+func TestNativeSearchProjectionVersion(t *testing.T) {
+	router, err := NewRouter(Config{EndpointPolicy: EndpointPolicy{Resolver: staticResolver{"api.vendor.example": {netip.MustParseAddr("93.184.216.34")}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, provider, protocol, incoming, choice, want string
+		search, capability, retainNative                 bool
+	}{
+		{"responses-native-search", "openai", "responses", "responses", "", "v8-native-search", true, true, true},
+		{"responses-no-search", "openai", "responses", "responses", "", "v7-native", false, true, true},
+		{"tool-choice-none", "openai", "responses", "responses", "none", "v7-native", true, true, true},
+		{"fallback", "openai", "responses", "responses", "", "v7-native", true, false, false},
+		{"chat", "fixture", "chat-completions", "chat-completions", "", "v7-native", false, false, true},
+		{"translated-chat", "openai", "responses", "chat-completions", "", "v6", true, true, false},
+		{"reference", "openai", "responses", "", "", "v6", true, true, false},
+		{"perplexity-agent", "perplexity", "responses", "responses", "", "v6", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := runtime.Connection{ID: "id", Provider: tc.provider, APIInferenceType: tc.protocol,
+				BaseURL: "https://api.vendor.example/v1", SupportsWebSearch: tc.capability}
+			call := runtime.Call{ModelID: "model", Messages: providerMessages("System", "Prompt"), CallType: "text",
+				OptionProtocol: tc.incoming, WebSearch: tc.search, ToolChoice: runtime.ToolChoice{Mode: tc.choice}}
+			op, err := router.Prepare(t.Context(), conn, runtime.Credential{APIKey: "synthetic"}, call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := op.Opaque.(preparedRequest).PermitsNativeResponse(); got != tc.retainNative {
+				t.Fatalf("native retention=%v, want %v", got, tc.retainNative)
+			}
+			if got := op.Operation.ResponseProjection.Version; got != tc.want {
+				t.Fatalf("want %s got %s", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestNativeWebSearchUsesConfiguredProtocol(t *testing.T) {
 	connection := runtime.Connection{
 		ID: "openai", Provider: "openai", APIInferenceType: "responses",
@@ -182,10 +219,11 @@ func TestWebSearchCacheHitSkipsJinaFallback(t *testing.T) {
 		Producer:       runtime.ExecutionTarget{ConnectionID: connection.ID, Provider: connection.Provider, Protocol: "openai.responses", Endpoint: provider.URL + "/v1", ModelID: "gpt-5.6-luna"},
 	}}
 	record, err := runtime.Execute(
-		context.Background(), router, connection, runtime.Credential{APIKey: "fixture-secret"},
-		runtime.Call{ModelID: "gpt-5.6-luna", CallType: "text", Messages: providerMessages("", "cached search"), WebSearch: true},
-		retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, cache, cachekey.ModeCache, cachekey.DefaultVersion, "call", "trace",
-	)
+		context.Background(), router, runtime.Call{ModelID: "gpt-5.6-luna", CallType: "text", Messages: providerMessages("", "cached search"), WebSearch: true}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, runtime.Invocation{
+			Binding: runtime.ResolvedConnection{Connection: connection, Credential: runtime.Credential{APIKey: "fixture-secret"}},
+			Cache:   runtime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: cachekey.DefaultVersion},
+			CallID:  "call", TraceID: "trace",
+		})
 	if err != nil {
 		t.Fatalf("runtime.Execute: %v", err)
 	}

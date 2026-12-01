@@ -34,7 +34,7 @@ func (e *searchEvidence) array(value any) []any {
 	if items, ok := value.([]any); ok {
 		return items
 	}
-	e.warn("malformed_metadata")
+	e.warn(runtime.SearchWarningMalformedMetadata)
 	return nil
 }
 
@@ -43,11 +43,11 @@ func (e *searchEvidence) addSource(raw, title string) bool {
 		return true
 	}
 	if !runtime.ValidSearchURL(raw) {
-		e.warn("invalid_source")
+		e.warn(runtime.SearchWarningInvalidSource)
 		return false
 	}
 	if len(e.result.Sources) >= runtime.MaxSearchSources {
-		e.warn("source_limit")
+		e.warn(runtime.SearchWarningSourceLimit)
 		return false
 	}
 	e.seen[raw] = true
@@ -61,9 +61,9 @@ func (e *searchEvidence) addSource(raw, title string) bool {
 func (e *searchEvidence) addCall(call runtime.SearchCall, sources []runtime.SearchSource) {
 	if len(e.result.Calls) >= runtime.MaxSearchCalls || !runtime.ValidSearchCall(call) {
 		if len(e.result.Calls) >= runtime.MaxSearchCalls {
-			e.warn("call_limit")
+			e.warn(runtime.SearchWarningCallLimit)
 		} else {
-			e.warn("invalid_call")
+			e.warn(runtime.SearchWarningInvalidCall)
 		}
 		// Preserve known sources without inventing a call association.
 		for _, source := range sources {
@@ -81,7 +81,7 @@ func (e *searchEvidence) addCall(call runtime.SearchCall, sources []runtime.Sear
 			continue
 		}
 		if e.refs >= runtime.MaxSearchSourceRefs {
-			e.warn("source_reference_limit")
+			e.warn(runtime.SearchWarningSourceReferenceLimit)
 			continue
 		}
 		if source.Title == "" {
@@ -98,7 +98,7 @@ func (e *searchEvidence) addCitation(url, title string, start, end int) {
 		return
 	}
 	if start < 0 || end <= start || end > utf8.RuneCountInString(e.text) {
-		e.warn("invalid_citation")
+		e.warn(runtime.SearchWarningInvalidCitation)
 		return
 	}
 	for _, c := range e.result.Citations {
@@ -107,7 +107,7 @@ func (e *searchEvidence) addCitation(url, title string, start, end int) {
 		}
 	}
 	if len(e.result.Citations) >= runtime.MaxSearchCitations {
-		e.warn("citation_limit")
+		e.warn(runtime.SearchWarningCitationLimit)
 		return
 	}
 	e.result.Citations = append(e.result.Citations, runtime.SearchCitation{URL: url, Title: title, StartIndex: start, EndIndex: end})

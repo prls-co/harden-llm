@@ -329,7 +329,7 @@ func validateValueNode(node map[string]any, value any, path string) error {
 	if enum, ok := node["enum"].([]any); ok {
 		matched := false
 		for _, candidate := range enum {
-			if equalJSONValue(candidate, value) {
+			if EqualJSONValue(candidate, value) {
 				matched = true
 				break
 			}
@@ -439,7 +439,8 @@ func numericValue(value any) (decimalValue, bool) {
 	return decimalValue{digits: trimmed, exponent: exponent}, true
 }
 
-func equalJSONValue(left, right any) bool {
+// EqualJSONValue compares decoded JSON values without rounding numbers.
+func EqualJSONValue(left, right any) bool {
 	if number, ok := numericValue(left); ok {
 		other, ok := numericValue(right)
 		return ok && number.digits == other.digits && number.exponent.Cmp(other.exponent) == 0
@@ -452,7 +453,7 @@ func equalJSONValue(left, right any) bool {
 		}
 		for key, value := range left {
 			other, exists := right[key]
-			if !exists || !equalJSONValue(value, other) {
+			if !exists || !EqualJSONValue(value, other) {
 				return false
 			}
 		}
@@ -463,7 +464,7 @@ func equalJSONValue(left, right any) bool {
 			return false
 		}
 		for index, value := range left {
-			if !equalJSONValue(value, right[index]) {
+			if !EqualJSONValue(value, right[index]) {
 				return false
 			}
 		}

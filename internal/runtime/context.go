@@ -15,7 +15,7 @@ type ObservabilityContext struct {
 }
 
 func MergeObservabilityContext(defaults, request ObservabilityContext) ObservabilityContext {
-	result := defaults.clone()
+	result := defaults
 	mergeScalar(&result.TaskID, request.TaskID)
 	mergeScalar(&result.TaskSlug, request.TaskSlug)
 	mergeScalar(&result.ItemID, request.ItemID)
@@ -25,10 +25,11 @@ func MergeObservabilityContext(defaults, request ObservabilityContext) Observabi
 	mergeScalar(&result.Environment, request.Environment)
 	mergeScalar(&result.Release, request.Release)
 	if request.PromptLabels != nil {
-		result.PromptLabels = append([]string(nil), request.PromptLabels...)
+		result.PromptLabels = request.PromptLabels
 	}
-	result.Tags = mergeStringMap(result.Tags, request.Tags)
-	result.Metadata = mergeStringMap(result.Metadata, request.Metadata)
+	result.PromptLabels = append([]string(nil), result.PromptLabels...)
+	result.Tags = mergeStringMap(defaults.Tags, request.Tags)
+	result.Metadata = mergeStringMap(defaults.Metadata, request.Metadata)
 	return result
 }
 
@@ -38,13 +39,6 @@ func MetricLabels(context ObservabilityContext) map[string]string {
 		labels["environment"] = context.Environment
 	}
 	return labels
-}
-
-func (context ObservabilityContext) clone() ObservabilityContext {
-	context.PromptLabels = append([]string(nil), context.PromptLabels...)
-	context.Tags = mergeStringMap(nil, context.Tags)
-	context.Metadata = mergeStringMap(nil, context.Metadata)
-	return context
 }
 
 func mergeScalar(target *string, value string) {

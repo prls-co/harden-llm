@@ -80,15 +80,20 @@ func Normalize(operation Operation) (Operation, error) {
 	return normalized, nil
 }
 
+// NormalizeVersion returns the version used for both operation identity and persistence.
+func NormalizeVersion(version string) string {
+	if normalized := strings.TrimSpace(version); normalized != "" {
+		return normalized
+	}
+	return DefaultVersion
+}
+
 func Hash(operation Operation, cacheVersion string) (string, error) {
 	normalized, err := Normalize(operation)
 	if err != nil {
 		return "", err
 	}
-	cacheVersion = strings.TrimSpace(cacheVersion)
-	if cacheVersion == "" {
-		cacheVersion = DefaultVersion
-	}
+	cacheVersion = NormalizeVersion(cacheVersion)
 	payload, err := StableJSON(map[string]any{"operation": normalized, "cacheVersion": cacheVersion})
 	if err != nil {
 		return "", err

@@ -3,8 +3,8 @@ package traces
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-217 TEST-249
 
 import (
-	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +44,7 @@ func TestParityTraceProjectionAndObservations(t *testing.T) {
 	if !reflect.DeepEqual(gotKinds, wantKinds) {
 		t.Fatalf("observation sequence = %#v, want %#v", gotKinds, wantKinds)
 	}
-	artifacts, err := ArtifactProjections(trace, json.RawMessage(`{"apiKey":"fake-secret","answer":"ok"}`))
+	artifacts, err := ArtifactProjections(trace, runtime.ParseFailureEvidence{Attempt: 1, RawResponse: `{"apiKey":"fake-secret","answer":"ok"}`})
 	if err != nil {
 		t.Fatalf("ArtifactProjections: %v", err)
 	}
@@ -55,9 +55,9 @@ func TestParityTraceProjectionAndObservations(t *testing.T) {
 		if artifact.Key == "" || containsUnsafeObjectKey(artifact.Key) || string(artifact.Content) == "" {
 			t.Fatalf("unsafe artifact projection: %#v", artifact)
 		}
-		if string(artifact.Content) == `{"apiKey":"fake-secret","answer":"ok"}` {
-			t.Fatal("raw failure response was not redacted")
-		}
+	}
+	if artifacts[1].ArtifactID != "call-1-attempt-1-raw" || !strings.Contains(string(artifacts[1].Content), `"rawResponse":"[REDACTED]"`) {
+		t.Fatalf("parse artifact is misattributed or unredacted: %s", artifacts[1].ArtifactID)
 	}
 }
 

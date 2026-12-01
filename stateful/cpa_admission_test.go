@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"github.com/prls-co/harden-llm/internal/providers"
 	"github.com/prls-co/harden-llm/internal/retry"
 	"strings"
 	"sync"
@@ -684,5 +685,33 @@ func TestCPAAdmissionMetadataQueueReportsWaitAndHonorsDeadline(t *testing.T) {
 	state := session.Snapshot(false)
 	if !errors.Is(err, context.DeadlineExceeded) || called || state.Status != "waiting" || state.Reason == nil || *state.Reason != "persistence_wait" || state.NextAttemptAt != nil || session.ProviderEntered() {
 		t.Fatal("metadata queue hid waiting or extended the caller", state, called, err)
+	}
+}
+
+// TEST-224. The cache and the provider must see the same route through CPA admission.
+func TestCPAAdmissionPreservesNativeRoute(t *testing.T) {
+	router, err := providers.NewRouter(providers.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := hardenllm.ProviderConnection{ID: "fixture", Provider: "openai", APIInferenceType: "responses", BaseURL: "https://example.com/v1"}
+	managed := admissionExecutor{next: router, admission: &CPAAdmission{Endpoint: connection.BaseURL}}
+	for _, tc := range []struct {
+		name, protocol   string
+		search, eligible bool
+	}{
+		{"matching", "responses", false, true}, {"translated", "chat-completions", false, false}, {"Jina", "responses", true, false}, {"reference", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := hardenllm.ProviderCall{ModelID: "fixture", CallType: "text", OptionProtocol: tc.protocol, WebSearch: tc.search, Messages: []hardenllm.Message{{Role: "user", Content: json.RawMessage(`"hi"`)}}}
+			p, err := managed.Prepare(t.Context(), connection, hardenllm.ProviderCredential{APIKey: "fixture"}, call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			route, ok := p.Opaque.(interface{ PermitsNativeResponse() bool })
+			if !ok || route.PermitsNativeResponse() != tc.eligible {
+				t.Fatalf("managed route %s should permit native=%v", tc.name, tc.eligible)
+			}
+		})
 	}
 }

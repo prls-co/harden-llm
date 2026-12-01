@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/prls-co/harden-llm/internal/retry"
@@ -56,29 +57,23 @@ func (progress *progressEmitter) emit(event ProgressSnapshot) {
 		effectiveTimeout = &value
 	}
 
-	receivedBytes := record.Diagnostics.ReceivedBytes
-	eventCount := record.Diagnostics.EventCount
-	outputBytes := record.Diagnostics.OutputBytes
-	outputCodePoints := record.Diagnostics.OutputCodePoints
+	totals := record.Diagnostics
 	if activeStream := progress.activeStream; activeStream != nil {
-		receivedBytes += activeStream.ReceivedBytes
-		eventCount += activeStream.EventCount
-		outputBytes += activeStream.OutputBytes
-		outputCodePoints += activeStream.OutputCodePoints
+		totals.addStream(*activeStream)
 	}
 
 	event.AttemptsUsed = len(record.Attempts)
-	event.AttemptsRemaining = max(event.MaxAttempts-len(record.Attempts), 0)
+	event.AttemptsRemaining = remainingAttempts(event.MaxAttempts, event.AttemptsUsed)
 	event.ElapsedMs = max(now().Sub(progress.startedAt).Milliseconds(), 0)
 	event.StopReason = record.StopReason
-	event.ReceivedBytes = receivedBytes
-	event.EventCount = eventCount
-	event.OutputBytes = outputBytes
-	event.OutputCodePoints = outputCodePoints
+	event.ReceivedBytes = totals.ReceivedBytes
+	event.EventCount = totals.EventCount
+	event.OutputBytes = totals.OutputBytes
+	event.OutputCodePoints = totals.OutputCodePoints
 	event.LastActivity = now()
 	event.EffectiveTimeout = effectiveTimeout
 	event.Origin = record.Origin
-	event.Attempts = append([]AttemptRecord(nil), record.Attempts...)
+	event.Attempts = cloneAttempts(record.Attempts)
 	event.Accounting = accountingSnapshot
 
 	if deadline, ok := progress.ctx.Deadline(); ok {
@@ -86,4 +81,36 @@ func (progress *progressEmitter) emit(event ProgressSnapshot) {
 		event.DeadlineRemainingMs = &remaining
 	}
 	progress.report(event)
+}
+
+// cloneAttempts detaches every pointer and slice a progress callback can retain.
+func cloneAttempts(attempts []AttemptRecord) []AttemptRecord {
+	if len(attempts) == 0 {
+		return nil
+	}
+	result := slices.Clone(attempts)
+	for index := range result {
+		attempt := &result[index]
+		attempt.InputAttempts = slices.Clone(attempt.InputAttempts)
+		attempt.StartedAt = clonePointer(attempt.StartedAt)
+		attempt.FinishedAt = clonePointer(attempt.FinishedAt)
+		attempt.WaitDiagnostics = clonePointer(attempt.WaitDiagnostics)
+		if stream := clonePointer(attempt.Stream); stream != nil {
+			stream.HeadersMs = clonePointer(stream.HeadersMs)
+			stream.FirstEventMs = clonePointer(stream.FirstEventMs)
+			stream.FirstOutputMs = clonePointer(stream.FirstOutputMs)
+			stream.LastEventAt = clonePointer(stream.LastEventAt)
+			stream.LastOutputAt = clonePointer(stream.LastOutputAt)
+			attempt.Stream = stream
+		}
+	}
+	return result
+}
+
+func clonePointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }

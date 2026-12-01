@@ -34,6 +34,21 @@ const (
 	MaxSearchWarnings   = 12
 )
 
+const (
+	SearchWarningInvalidSource           = "invalid_source"
+	SearchWarningSourceLimit             = "source_limit"
+	SearchWarningInvalidCall             = "invalid_call"
+	SearchWarningCallLimit               = "call_limit"
+	SearchWarningSourceReferenceLimit    = "source_reference_limit"
+	SearchWarningUnsupportedSourceType   = "unsupported_source_type"
+	SearchWarningInvalidCitation         = "invalid_citation"
+	SearchWarningUnsupportedCitationType = "unsupported_citation_type"
+	SearchWarningCitationTextUnavailable = "citation_text_unavailable"
+	SearchWarningCitationLimit           = "citation_limit"
+	SearchWarningMalformedMetadata       = "malformed_metadata"
+	SearchWarningEntryPointTruncated     = "entry_point_truncated"
+)
+
 type SearchCall struct {
 	ID      string         `json:"id,omitempty"`
 	Status  string         `json:"status"`
@@ -98,34 +113,67 @@ func ValidateSearchResult(result *SearchResult) error {
 	if result.CostStatus != "unavailable" {
 		return errors.New("runtime: search cost status is invalid")
 	}
-	if len(result.Warnings) > MaxSearchWarnings {
-		return errors.New("runtime: too many search warnings")
-	}
-	seenWarnings := make(map[string]bool, len(result.Warnings))
-	for _, code := range result.Warnings {
-		if !validSearchWarning(code) || seenWarnings[code] || !result.Incomplete {
-			return errors.New("runtime: search warning is invalid")
-		}
-		seenWarnings[code] = true
+	if err := validateSearchWarnings(result.Warnings, result.Incomplete); err != nil {
+		return err
 	}
 	if len(result.Citations) > MaxSearchCitations {
 		return errors.New("runtime: too many search citations")
 	}
-	if result.Sources == nil || len(result.Sources) > MaxSearchSources {
-		return errors.New("runtime: search source list is invalid")
+	sources, err := validateSearchSources(result.Sources)
+	if err != nil {
+		return err
 	}
-	sources := make(map[string]bool, len(result.Sources))
-	for _, source := range result.Sources {
+	hasCitations := len(result.Citations) != 0
+	hasCitationText := result.CitationTextSHA256 != ""
+	if hasCitations != hasCitationText {
+		return errors.New("runtime: search provenance is invalid")
+	}
+	if err := validateSearchCalls(result.Calls, sources); err != nil {
+		return err
+	}
+	if err := validateSearchCitations(result.Citations); err != nil {
+		return err
+	}
+	if utf8.RuneCountInString(result.EntryPointHTML) > maxSearchEntryPointCodePoints {
+		return fmt.Errorf("runtime: search entry point exceeds %d code points", maxSearchEntryPointCodePoints)
+	}
+	return nil
+}
+
+func validateSearchWarnings(warnings []string, incomplete bool) error {
+	if len(warnings) > MaxSearchWarnings {
+		return errors.New("runtime: too many search warnings")
+	}
+	seenWarnings := make(map[string]bool, len(warnings))
+	for _, code := range warnings {
+		if !validSearchWarning(code) || seenWarnings[code] || !incomplete {
+			return errors.New("runtime: search warning is invalid")
+		}
+		seenWarnings[code] = true
+	}
+	return nil
+}
+
+func validateSearchSources(entries []SearchSource) (map[string]bool, error) {
+	if entries == nil || len(entries) > MaxSearchSources {
+		return nil, errors.New("runtime: search source list is invalid")
+	}
+	sources := make(map[string]bool, len(entries))
+	for _, source := range entries {
 		if !ValidSearchURL(source.URL) {
-			return errors.New("runtime: search source URL is invalid")
+			return nil, errors.New("runtime: search source URL is invalid")
 		}
 		sources[source.URL] = true
 	}
-	if len(result.Calls) > MaxSearchCalls || (len(result.Citations) == 0) != (result.CitationTextSHA256 == "") {
+	return sources, nil
+}
+
+func validateSearchCalls(calls []SearchCall, sources map[string]bool) error {
+	if len(calls) > MaxSearchCalls {
 		return errors.New("runtime: search provenance is invalid")
 	}
 	refs := 0
-	for _, call := range result.Calls {
+	for _, call := range calls {
 		if !ValidSearchCall(call) {
 			return errors.New("runtime: search call is invalid")
 		}
@@ -139,23 +187,24 @@ func ValidateSearchResult(result *SearchResult) error {
 	if refs > MaxSearchSourceRefs {
 		return errors.New("runtime: too many search call sources")
 	}
-	for _, citation := range result.Citations {
+	return nil
+}
+
+func validateSearchCitations(citations []SearchCitation) error {
+	for _, citation := range citations {
 		if !ValidSearchURL(citation.URL) || citation.StartIndex < 0 || citation.EndIndex <= citation.StartIndex {
 			return errors.New("runtime: search citation is invalid")
 		}
-	}
-	if utf8.RuneCountInString(result.EntryPointHTML) > maxSearchEntryPointCodePoints {
-		return fmt.Errorf("runtime: search entry point exceeds %d code points", maxSearchEntryPointCodePoints)
 	}
 	return nil
 }
 
 func validSearchWarning(code string) bool {
 	switch code {
-	case "invalid_source", "source_limit", "invalid_call", "call_limit",
-		"source_reference_limit", "unsupported_source_type", "invalid_citation",
-		"unsupported_citation_type", "citation_text_unavailable", "citation_limit",
-		"malformed_metadata", "entry_point_truncated":
+	case SearchWarningInvalidSource, SearchWarningSourceLimit, SearchWarningInvalidCall, SearchWarningCallLimit,
+		SearchWarningSourceReferenceLimit, SearchWarningUnsupportedSourceType, SearchWarningInvalidCitation,
+		SearchWarningUnsupportedCitationType, SearchWarningCitationTextUnavailable, SearchWarningCitationLimit,
+		SearchWarningMalformedMetadata, SearchWarningEntryPointTruncated:
 		return true
 	default:
 		return false

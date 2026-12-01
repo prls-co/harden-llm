@@ -76,11 +76,11 @@ func normalizeDecodedResponse(prepared preparedRequest, response map[string]any,
 	} else if output == nil {
 		output = text
 	}
-	if prepared.nativeResponse && prepared.searchMode != "jina" {
-		if prepared.protocol != "openai.responses" && len(arrayValue(response["choices"])) != 1 {
+	if prepared.nativeResponse {
+		if prepared.protocol != "openai.responses" && !runtime.HasOneChatChoice(response) {
 			return partial, &retry.ProviderError{Err: errors.New("expected one completed choice"), Code: "OUTPUT_MALFORMED", Category: retry.CategoryOther}
 		}
-		partial.NativeResponse = acceptedNativeResponse(prepared, response, partial.Search)
+		partial.NativeResponse = acceptedNativeResponse(prepared, response, partial.Search, text)
 	}
 	return runtime.ProviderResult{
 		NativeResponse: partial.NativeResponse, Search: partial.Search,
@@ -89,7 +89,7 @@ func normalizeDecodedResponse(prepared preparedRequest, response map[string]any,
 }
 
 // The decoded map belongs to this attempt. Remove private fields before cache serialization.
-func acceptedNativeResponse(prepared preparedRequest, response map[string]any, search *runtime.SearchResult) map[string]any {
+func acceptedNativeResponse(prepared preparedRequest, response map[string]any, search *runtime.SearchResult, selectedText string) map[string]any {
 	delete(response, "harden")
 	if prepared.protocol != "openai.responses" {
 		return response
@@ -100,7 +100,14 @@ func acceptedNativeResponse(prepared preparedRequest, response map[string]any, s
 	}
 	final, searchIndex := -1, 0
 	if search != nil {
-		final = finalResponseOutput(response)
+		final = runtime.FinalResponseOutput(response)
+		if aggregate, ok := response["output_text"].(string); ok && aggregate != selectedText {
+			// A provider may aggregate preliminary and final messages. Once the
+			// preliminary items are removed, delivery fills the final aggregate.
+			if runtime.EqualJoinedSearchAggregate(items, aggregate) {
+				delete(response, "output_text")
+			}
+		}
 	}
 	kept := items[:0]
 	for index, raw := range items {
@@ -113,16 +120,10 @@ func acceptedNativeResponse(prepared preparedRequest, response map[string]any, s
 				continue
 			}
 		case "web_search_call":
-			if search != nil {
-				if searchIndex >= len(search.Calls) {
-					continue
-				}
-				call := search.Calls[searchIndex]
-				if call.ID != stringValue(item["id"]) || call.Status != stringValue(item["status"]) {
-					continue
-				}
-				searchIndex++
+			if search == nil || searchIndex >= len(search.Calls) || !runtime.NativeSearchCallMatches(search.Calls[searchIndex], item) {
+				continue
 			}
+			searchIndex++
 			// Source inclusion is a delivery option. Validated sources live in Search.
 			delete(objectValue(item["action"]), "sources")
 		}
@@ -195,21 +196,17 @@ func decodeJSONValue(input []byte) (any, error) {
 }
 
 func responseOutputState(prepared preparedRequest, response map[string]any) providerOutputExtraction {
-	if prepared.protocol != "openai.responses" || prepared.searchMode != "native" {
-		return extractProviderOutputState(prepared.protocol, response)
+	if prepared.protocol == "openai.responses" {
+		return nativeOutputState(prepared.protocol, response, prepared.searchMode == "native")
 	}
-	if !validResponsesOutputShape(response) {
-		return providerOutputExtraction{malformed: true}
+	return extractProviderOutputState(prepared.protocol, response)
+}
+
+func nativeOutputState(protocol string, response map[string]any, finalOnly bool) providerOutputExtraction {
+	output := runtime.ExtractNativeOutput(protocol, response, finalOnly)
+	return providerOutputExtraction{
+		output: output.Value, text: output.Text, refusal: output.Refusal, empty: output.Empty, malformed: output.Malformed,
 	}
-	output := arrayValue(response["output"])
-	if i := finalResponseOutput(response); i >= 0 {
-		output = output[i : i+1]
-	} else {
-		output = []any{}
-	}
-	return extractProviderOutputState(prepared.protocol, map[string]any{
-		"output": output, "status": response["status"], "incomplete_details": response["incomplete_details"],
-	})
 }
 
 func extractProviderOutput(protocol string, response map[string]any) (output any, text string, refusal bool, empty bool) {
@@ -227,140 +224,8 @@ type providerOutputExtraction struct {
 
 func extractProviderOutputState(protocol string, response map[string]any) providerOutputExtraction {
 	switch protocol {
-	case "openai.responses":
-		if !validResponsesOutputShape(response) {
-			return providerOutputExtraction{malformed: true}
-		}
-		if status, _ := response["status"].(string); status == "incomplete" {
-			if details := objectValue(response["incomplete_details"]); stringValue(details["reason"]) == "content_filter" {
-				return providerOutputExtraction{refusal: true}
-			}
-		}
-		outputText, outputTextPresent := response["output_text"]
-		var text string
-		if outputTextPresent && outputText != nil {
-			value, ok := outputText.(string)
-			if !ok {
-				return providerOutputExtraction{malformed: true}
-			}
-			text = value
-		}
-		outputValue, outputPresent := response["output"]
-		toolCalls := make([]runtime.AssistantToolCall, 0)
-		if outputPresent && outputValue != nil {
-			outputArray, ok := outputValue.([]any)
-			if !ok {
-				return providerOutputExtraction{malformed: true}
-			}
-			if len(outputArray) == 0 && outputTextPresent {
-				return providerOutputExtraction{empty: true}
-			}
-			var contentText strings.Builder
-			for _, messageValue := range outputArray {
-				message, ok := messageValue.(map[string]any)
-				if !ok {
-					return providerOutputExtraction{malformed: true}
-				}
-				messageType := stringValue(message["type"])
-				if messageType == "function_call" {
-					call, valid := responsesToolCall(message)
-					if !valid || len(toolCalls) == 128 {
-						return providerOutputExtraction{malformed: true}
-					}
-					toolCalls = append(toolCalls, call)
-					continue
-				}
-				contentValue, contentPresent := message["content"]
-				if !contentPresent {
-					if messageType == "message" {
-						return providerOutputExtraction{malformed: true}
-					}
-					continue
-				}
-				if contentValue == nil {
-					continue
-				}
-				content, ok := contentValue.([]any)
-				if !ok {
-					return providerOutputExtraction{malformed: true}
-				}
-				for _, partValue := range content {
-					part, ok := partValue.(map[string]any)
-					if !ok {
-						return providerOutputExtraction{malformed: true}
-					}
-					if stringValue(part["type"]) == "refusal" || strings.TrimSpace(stringValue(part["refusal"])) != "" {
-						return providerOutputExtraction{refusal: true}
-					}
-					if parsed := part["parsed"]; parsed != nil {
-						return providerOutputExtraction{output: parsed}
-					}
-					if parsed := part["json"]; parsed != nil {
-						return providerOutputExtraction{output: parsed}
-					}
-					for _, key := range []string{"text", "content"} {
-						value, present := part[key]
-						if !present || value == nil {
-							continue
-						}
-						partText, ok := value.(string)
-						if !ok {
-							return providerOutputExtraction{malformed: true}
-						}
-						contentText.WriteString(partText)
-						break
-					}
-				}
-			}
-			if strings.TrimSpace(text) == "" {
-				text = contentText.String()
-			}
-		}
-		if len(toolCalls) > 0 {
-			return providerOutputExtraction{output: runtime.AssistantOutput{Content: text, ToolCalls: toolCalls}}
-		}
-		if strings.TrimSpace(text) != "" {
-			return providerOutputExtraction{text: text}
-		}
-		if outputPresent || outputTextPresent {
-			return providerOutputExtraction{empty: true}
-		}
-		return providerOutputExtraction{malformed: true}
-	case "openai.chat.completions", "openai-compatible.chat.completions":
-		choices, ok := response["choices"].([]any)
-		if !ok || len(choices) == 0 {
-			return providerOutputExtraction{malformed: true}
-		}
-		choice, ok := choices[0].(map[string]any)
-		if !ok {
-			return providerOutputExtraction{malformed: true}
-		}
-		if stringValue(choice["finish_reason"]) == "content_filter" {
-			return providerOutputExtraction{refusal: true}
-		}
-		message, ok := choice["message"].(map[string]any)
-		if !ok {
-			return providerOutputExtraction{malformed: true}
-		}
-		if strings.TrimSpace(stringValue(message["refusal"])) != "" {
-			return providerOutputExtraction{refusal: true}
-		}
-		content, present := message["content"]
-		if !present || (content != nil && !isString(content)) {
-			return providerOutputExtraction{malformed: true}
-		}
-		toolCalls, valid := chatToolCalls(message["tool_calls"])
-		if !valid || len(toolCalls) > 128 {
-			return providerOutputExtraction{malformed: true}
-		}
-		text := stringValue(content)
-		if len(toolCalls) > 0 {
-			return providerOutputExtraction{output: runtime.AssistantOutput{Content: text, ToolCalls: toolCalls}}
-		}
-		if strings.TrimSpace(text) != "" {
-			return providerOutputExtraction{text: text}
-		}
-		return providerOutputExtraction{empty: true}
+	case "openai.responses", "openai.chat.completions", "openai-compatible.chat.completions":
+		return nativeOutputState(protocol, response, false)
 	case "google.gemini.generateContent":
 		if feedback := objectValue(response["promptFeedback"]); stringValue(feedback["blockReason"]) != "" {
 			return providerOutputExtraction{refusal: true}
@@ -489,48 +354,6 @@ func isString(value any) bool {
 	return ok
 }
 
-func responsesToolCall(message map[string]any) (runtime.AssistantToolCall, bool) {
-	id, idOK := message["call_id"].(string)
-	name, nameOK := message["name"].(string)
-	arguments, argumentsOK := message["arguments"].(string)
-	itemID := stringValue(message["id"])
-	if !idOK || strings.TrimSpace(id) == "" || !nameOK || strings.TrimSpace(name) == "" || !argumentsOK || !json.Valid([]byte(arguments)) {
-		return runtime.AssistantToolCall{}, false
-	}
-	return runtime.AssistantToolCall{
-		ID: id, ItemID: itemID, Type: "function",
-		Function: runtime.FunctionCall{Name: name, Arguments: arguments},
-	}, true
-}
-
-func chatToolCalls(value any) ([]runtime.AssistantToolCall, bool) {
-	if value == nil {
-		return nil, true
-	}
-	items, ok := value.([]any)
-	if !ok {
-		return nil, false
-	}
-	calls := make([]runtime.AssistantToolCall, 0, len(items))
-	for _, itemValue := range items {
-		item, ok := itemValue.(map[string]any)
-		if !ok || stringValue(item["type"]) != "function" {
-			return nil, false
-		}
-		function := objectValue(item["function"])
-		arguments, argumentsOK := function["arguments"].(string)
-		name := stringValue(function["name"])
-		id := stringValue(item["id"])
-		if strings.TrimSpace(id) == "" || strings.TrimSpace(name) == "" || !argumentsOK || !json.Valid([]byte(arguments)) {
-			return nil, false
-		}
-		calls = append(calls, runtime.AssistantToolCall{
-			ID: id, Type: "function", Function: runtime.FunctionCall{Name: name, Arguments: arguments},
-		})
-	}
-	return calls, true
-}
-
 func genericToolCall(value any) (runtime.AssistantToolCall, bool) {
 	object, ok := value.(map[string]any)
 	if !ok {
@@ -552,55 +375,6 @@ func genericToolCall(value any) (runtime.AssistantToolCall, bool) {
 	return runtime.AssistantToolCall{
 		ID: id, Type: "function", Function: runtime.FunctionCall{Name: name, Arguments: string(arguments)},
 	}, true
-}
-
-// validResponsesOutputShape protects the native-search projection from
-// hiding malformed fields before output extraction selects the final message.
-// It deliberately validates only envelope shape; parsed/json values remain
-// opaque model data and are checked by the structured-schema boundary.
-func validResponsesOutputShape(response map[string]any) bool {
-	if value, present := response["output_text"]; present && value != nil && !isString(value) {
-		return false
-	}
-	value, present := response["output"]
-	if !present || value == nil {
-		return true
-	}
-	output, ok := value.([]any)
-	if !ok {
-		return false
-	}
-	for _, itemValue := range output {
-		item, ok := itemValue.(map[string]any)
-		if !ok {
-			return false
-		}
-		for _, key := range []string{"type"} {
-			if value, present := item[key]; present && value != nil && !isString(value) {
-				return false
-			}
-		}
-		contentValue, contentPresent := item["content"]
-		if !contentPresent || contentValue == nil {
-			continue
-		}
-		content, ok := contentValue.([]any)
-		if !ok {
-			return false
-		}
-		for _, partValue := range content {
-			part, ok := partValue.(map[string]any)
-			if !ok {
-				return false
-			}
-			for _, key := range []string{"type", "text", "content", "refusal"} {
-				if value, present := part[key]; present && value != nil && !isString(value) {
-					return false
-				}
-			}
-		}
-	}
-	return true
 }
 
 func validateCompletion(protocol string, response map[string]any) error {

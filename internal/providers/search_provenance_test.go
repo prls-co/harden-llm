@@ -85,7 +85,11 @@ func testSearchProvenanceRepair(t *testing.T, required, alternate bool) {
 				}
 				config := retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}, JSONRepair: &retry.RepairPlan{Initial: target}}}
 				cache := &searchMemoryCache{values: map[string]runtime.CachedResult{}}
-				record, err := runtime.Execute(context.Background(), router, conn, runtime.Credential{APIKey: "synthetic"}, call, config, cache, cachekey.ModeCache, cachekey.DefaultVersion, "research", "trace")
+				record, err := runtime.Execute(context.Background(), router, call, config, runtime.Invocation{
+					Binding: runtime.ResolvedConnection{Connection: conn, Credential: runtime.Credential{APIKey: "synthetic"}},
+					Cache:   runtime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: cachekey.DefaultVersion},
+					CallID:  "research", TraceID: "trace",
+				})
 				executed := record.Search != nil && record.Search.Executed
 				t.Logf("calls=%d searched=%d attempts=%d evidence=%v error=%v", calls, searched, len(record.Attempts), executed, err)
 				if err != nil || calls != 2 || searched != 1 {
@@ -94,7 +98,11 @@ func testSearchProvenanceRepair(t *testing.T, required, alternate bool) {
 				if !executed {
 					t.Error("successful repaired answer lost observed search evidence")
 				}
-				hit, hitErr := runtime.Execute(context.Background(), router, conn, runtime.Credential{APIKey: "synthetic"}, call, config, cache, cachekey.ModeCache, cachekey.DefaultVersion, "replay", "trace")
+				hit, hitErr := runtime.Execute(context.Background(), router, call, config, runtime.Invocation{
+					Binding: runtime.ResolvedConnection{Connection: conn, Credential: runtime.Credential{APIKey: "synthetic"}},
+					Cache:   runtime.CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: cachekey.DefaultVersion},
+					CallID:  "replay", TraceID: "trace",
+				})
 				hitEvidence := hit.Search != nil && hit.Search.Executed
 				t.Logf("replay_hit=%v replay_evidence=%v calls_after_replay=%d", hit.Cache.Served, hitEvidence, calls)
 				if hitErr != nil || !hit.Cache.Served || !hitEvidence || calls != 2 {

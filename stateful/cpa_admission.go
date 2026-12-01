@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/internal/retry"
+	"github.com/prls-co/harden-llm/internal/runtime"
 	"github.com/prls-co/harden-llm/stateful/batch"
 )
 
@@ -90,6 +91,10 @@ type admissionExecutor struct {
 	scope     string
 }
 type admissionPrepared struct{ operation hardenllm.PreparedOperation }
+
+func (p admissionPrepared) PermitsNativeResponse() bool {
+	return runtime.PermitsNativeResponse(p.operation)
+}
 
 func (e admissionExecutor) Prepare(ctx context.Context, c hardenllm.ProviderConnection, k hardenllm.ProviderCredential, call hardenllm.ProviderCall) (hardenllm.PreparedOperation, error) {
 	p, err := e.next.Prepare(ctx, c, k, call)

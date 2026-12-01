@@ -33,6 +33,7 @@ type ProviderConnection = coreruntime.Connection
 type ProviderCredential = coreruntime.Credential
 type PreparedOperation = coreruntime.PreparedOperation
 type ProviderResult = coreruntime.ProviderResult
+type ProviderStreamDiagnostics = coreruntime.StreamDiagnostics
 type ProviderLedger = coreruntime.Ledger
 type Pricing = accounting.Pricing
 type CacheOperation = cachekey.Operation
@@ -40,6 +41,7 @@ type CacheEndpoint = cachekey.Endpoint
 type ResponseProjection = cachekey.ResponseProjection
 type ModelDiscoverer func(context.Context, Connection) ([]Model, error)
 type Observer = coreruntime.Observer
+type NoopObserver = coreruntime.NoopObserver
 type CallObservation = coreruntime.CallObservation
 type CallSummary = coreruntime.CallSummary
 type ObserverTarget = coreruntime.ExecutionTarget
@@ -59,7 +61,7 @@ type FunctionTool = coreruntime.FunctionTool
 type ToolChoice = coreruntime.ToolChoice
 
 // IsWebSearchToolType reports whether the wire tool name denotes web search.
-func IsWebSearchToolType(value string) bool { return coreruntime.WebSearchToolTypes[value] }
+func IsWebSearchToolType(value string) bool { return coreruntime.IsWebSearchToolType(value) }
 
 type AssistantToolCall = coreruntime.AssistantToolCall
 type AssistantOutput = coreruntime.AssistantOutput

@@ -4,7 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"time"
+
+	coreruntime "github.com/prls-co/harden-llm/internal/runtime"
 )
+
+// ErrCacheIntegrity reports a persisted result that failed cache admission.
+var ErrCacheIntegrity = coreruntime.ErrCacheIntegrity
 
 // CacheMode controls operation-cache reads and writes.
 type CacheMode string

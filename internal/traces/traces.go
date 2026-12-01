@@ -225,7 +225,7 @@ func statusFor(err error) string {
 	return StatusFailure
 }
 
-func ArtifactProjections(trace Trace, parseFailureResponse json.RawMessage, secrets ...string) ([]ArtifactProjection, error) {
+func ArtifactProjections(trace Trace, failure runtime.ParseFailureEvidence, secrets ...string) ([]ArtifactProjection, error) {
 	redactor := redaction.New(secrets...)
 	encodedTrace, err := json.Marshal(trace)
 	if err != nil {
@@ -245,25 +245,19 @@ func ArtifactProjections(trace Trace, parseFailureResponse json.RawMessage, secr
 		Kind:       ArtifactKindTrace, Key: path.Join(prefix, traceArtifactID+".json"),
 		Content: redactedTrace, ContentType: "application/json",
 	}}
-	parseAttempt := 0
-	for _, attempt := range trace.Attempts {
-		if attempt.Category == retry.CategoryParse {
-			parseAttempt = attempt.Number
-			break
-		}
-	}
-	if parseAttempt > 0 {
-		if !json.Valid(parseFailureResponse) {
-			parseFailureResponse, _ = json.Marshal(map[string]any{
-				"schemaVersion": "harden-llm.parse-failure.v1",
-				"rawResponse":   string(parseFailureResponse),
-			})
+	if failure.Attempt > 0 && failure.RawResponse != "" {
+		parseFailureResponse, err := json.Marshal(map[string]string{
+			"schemaVersion": "harden-llm.parse-failure.v1",
+			"rawResponse":   failure.RawResponse,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("traces: encode parse failure artifact: %w", err)
 		}
 		redactedResponse, redactErr := redactor.JSON(parseFailureResponse)
 		if redactErr != nil {
 			return nil, fmt.Errorf("traces: redact parse failure artifact: %w", redactErr)
 		}
-		artifactID := fmt.Sprintf("%s-attempt-%d-raw", SafeObjectKeyComponent(trace.CallID), parseAttempt)
+		artifactID := fmt.Sprintf("%s-attempt-%d-raw", SafeObjectKeyComponent(trace.CallID), failure.Attempt)
 		result = append(result, ArtifactProjection{
 			ArtifactID: artifactID,
 			Kind:       ArtifactKindParseFailureResponse,
