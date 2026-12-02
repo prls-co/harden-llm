@@ -69,6 +69,9 @@ func checkResponsesReplay(t *testing.T, body, wire, wantAggregate, wantDeltas st
 	}
 	var buffered replayResponse
 	bufferedBytes := read(body).Body.Bytes()
+	if err := api.Validate("Response", bufferedBytes); err != nil {
+		t.Fatalf("buffered response violates OpenAPI: %v", err)
+	}
 	var typed httpclient.ResponsesOutput
 	if err := json.Unmarshal(bufferedBytes, &typed); err != nil || typed.OutputText != wantAggregate {
 		t.Fatalf("typed Responses output=%q err=%v", typed.OutputText, err)
@@ -119,6 +122,10 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"{ \"n\": 1 }","output":[{"type":"reasoning","summary":"bad"}]}`
 		checkNativeAggregateRejected(t, structured, wire)
 	})
+	t.Run("explicit null summary text", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"type":"extension","text":null}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
 	t.Run("unsolicited search without a message", func(t *testing.T) {
 		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "]}"
 		checkNativeAggregateRejected(t, body, wire)
@@ -145,6 +152,7 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 	}{
 		{"reasoning", []string{reasoning}, false},
 		{"omitted summary", []string{`{"type":"reasoning"}`}, false},
+		{"optional summary fields", []string{`{"type":"reasoning","summary":[{"text":"why"},{"type":"summary_text"},{"vendor":"keep"}]}`}, false},
 		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
 		{"with extension", []string{reasoning, opaque}, false},
 		{"existing message", []string{reasoning, message}, true},

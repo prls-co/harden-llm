@@ -74,7 +74,7 @@ func responsesMetadataOnly(items []any) bool {
 				return false
 			}
 		}
-		if strings.TrimSpace(kind) == "" || !hasOptionalStrings(item, "id", "status") {
+		if strings.TrimSpace(kind) == "" || !stringWhenPresent(item, "id") || !hasOptionalStrings(item, "status") {
 			return false
 		}
 	}
@@ -92,14 +92,16 @@ func validReasoningSummary(item map[string]any) bool {
 	}
 	for _, rawPart := range parts {
 		part := objectValue(rawPart)
-		if strings.TrimSpace(stringValue(part["type"])) == "" || !hasOptionalStrings(part, "text") {
-			return false
-		}
-		if part["type"] == "summary_text" && !isString(part["text"]) {
+		if part == nil || !stringWhenPresent(part, "type") || !stringWhenPresent(part, "text") {
 			return false
 		}
 	}
 	return true
+}
+
+func stringWhenPresent(object map[string]any, key string) bool {
+	value, present := object[key]
+	return !present || isString(value)
 }
 
 func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {
