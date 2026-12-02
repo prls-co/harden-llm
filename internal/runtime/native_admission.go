@@ -55,14 +55,14 @@ func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured b
 	if output.Empty {
 		assistant, _ := asAssistantOutput(result.Output)
 		return protocol == ProtocolOpenAIResponses && !finalOnly && hasAggregate &&
-			len(assistant.ToolCalls) == 0 && ResponsesMetadataOnly(arrayValue(response["output"]))
+			len(assistant.ToolCalls) == 0 && responsesMetadataOnly(arrayValue(response["output"]))
 	}
 	return reconcileNativeOutput(protocol, result.Output, structured, finalOnly, hasAggregate, output)
 }
 
-// ResponsesMetadataOnly reports whether a nonempty item list leaves the verified
+// responsesMetadataOnly reports whether a nonempty item list leaves the verified
 // top-level aggregate as the only answer available for message projection.
-func ResponsesMetadataOnly(items []any) bool {
+func responsesMetadataOnly(items []any) bool {
 	for _, raw := range items {
 		kind := stringValue(objectValue(raw)["type"])
 		switch kind {
