@@ -3,6 +3,7 @@ package traces
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-217 TEST-249
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +30,9 @@ func TestParityTraceProjectionAndObservations(t *testing.T) {
 			{Number: 2, ConnectionID: "primary", ProviderUsed: true, Category: retry.CategorySuccess, Repair: true, Duration: 20 * time.Millisecond},
 		},
 		Cache: runtime.CacheFacts{Mode: cachekey.ModeCache, Status: "miss", OperationHash: "sha256:operation", Version: "v1", Written: true},
+		Diagnostics: runtime.Diagnostics{BranchCaches: []runtime.BranchCache{{
+			Branch: "original", GenerationTarget: runtime.ExecutionTarget{ConnectionID: "primary"}, Cache: runtime.CacheFacts{Status: "miss"},
+		}}},
 	}
 	context := runtime.ObservabilityContext{OrganizationID: "org/unsafe", TaskID: "task 1", TaskSlug: "generate_questions", RunID: "run-1"}
 	started := time.Date(2026, 7, 13, 1, 0, 0, 0, time.UTC)
@@ -50,6 +54,20 @@ func TestParityTraceProjectionAndObservations(t *testing.T) {
 	}
 	if len(artifacts) != 2 || artifacts[0].Kind != ArtifactKindTrace || artifacts[1].Kind != ArtifactKindParseFailureResponse {
 		t.Fatalf("unexpected artifact kinds: %#v", artifacts)
+	}
+	var wire struct {
+		SchemaVersion string
+		Diagnostics   struct{ BranchCaches []map[string]json.RawMessage }
+	}
+	if err := json.Unmarshal(artifacts[0].Content, &wire); err != nil || wire.SchemaVersion != "harden-llm.trace.v3" || len(wire.Diagnostics.BranchCaches) != 1 {
+		t.Fatalf("invalid trace artifact: %s, err=%v", artifacts[0].Content, err)
+	}
+	entry := wire.Diagnostics.BranchCaches[0]
+	var target runtime.ExecutionTarget
+	var cache runtime.CacheFacts
+	if len(entry) != 3 || string(entry["Branch"]) != `"original"` || json.Unmarshal(entry["GenerationTarget"], &target) != nil || target.ConnectionID != "primary" ||
+		json.Unmarshal(entry["Cache"], &cache) != nil || cache.Status != "miss" {
+		t.Fatalf("v3 branch-cache fields: %s", entry)
 	}
 	for _, artifact := range artifacts {
 		if artifact.Key == "" || containsUnsafeObjectKey(artifact.Key) || string(artifact.Content) == "" {

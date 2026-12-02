@@ -493,9 +493,9 @@ func (diagnostics *Diagnostics) UnmarshalJSON(encoded []byte) error {
 }
 
 type BranchCache struct {
-	Branch           string          `json:"branch"`
-	GenerationTarget ExecutionTarget `json:"generationTarget"`
-	Cache            CacheFacts      `json:"cache"`
+	Branch           string
+	GenerationTarget ExecutionTarget
+	Cache            CacheFacts
 }
 
 func valuePointer[T any](value T) *T {
