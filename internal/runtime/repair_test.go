@@ -18,7 +18,7 @@ import (
 
 func answerOKCall(model string) Call {
 	return Call{
-		CallType: "structured", ModelID: model,
+		CallType: CallTypeStructured, ModelID: model,
 		Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}`),
 		ValidateStructured: func(value any) error {
 			if object, ok := value.(map[string]any); !ok || object["answer"] != "ok" {
@@ -29,9 +29,16 @@ func answerOKCall(model string) Call {
 	}
 }
 
+func newRepairSequenceSteps() []scriptedAttempt {
+	return []scriptedAttempt{
+		{result: ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": float64(42)}, Accounting: fixtureLedger(8, 2, accounting.UnavailableCost())}},
+		{result: ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": "ok"}, Accounting: fixtureLedger(10, 3, accounting.UnavailableCost())}},
+	}
+}
+
 func TestStructuredRepair(t *testing.T) {
 	t.Run("execute loop consumes shared attempt budget", func(t *testing.T) {
-		executor := &repairSequenceExecutor{}
+		executor := newScriptedExecutor(t, "v1", newRepairSequenceSteps()...)
 		record, err := Execute(
 			context.Background(), executor, answerOKCall("fixture-model"), retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{"network", "rate_limit", "server_error", "empty_response"}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: Connection{ID: "primary"}},
@@ -57,7 +64,7 @@ func TestStructuredRepair(t *testing.T) {
 	})
 
 	t.Run("repair preserves selected connection and credential", func(t *testing.T) {
-		executor := &repairSequenceExecutor{}
+		executor := newScriptedExecutor(t, "v1", newRepairSequenceSteps()...)
 		_, err := Execute(
 			context.Background(), executor, answerOKCall("primary-model"), retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: Connection{ID: "primary"}, Credential: Credential{APIKey: "primary-credential"}},
@@ -67,18 +74,21 @@ func TestStructuredRepair(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(executor.connections, []string{"primary", "primary"}) {
-			t.Fatalf("prepared connections = %#v", executor.connections)
+		if !reflect.DeepEqual(executor.preparedConnectionIDs(), []string{"primary", "primary"}) {
+			t.Fatalf("prepared connections = %#v", executor.preparedConnectionIDs())
 		}
-		if !reflect.DeepEqual(executor.credentials, []string{"primary-credential", "primary-credential"}) {
-			t.Fatalf("prepared credentials = %#v", executor.credentials)
+		if !reflect.DeepEqual(executor.preparedAPIKeys(), []string{"primary-credential", "primary-credential"}) {
+			t.Fatalf("prepared credentials = %#v", executor.preparedAPIKeys())
 		}
 	})
 
 	t.Run("terminal parse failure preserves billable accounting", func(t *testing.T) {
-		executor := partialFailureExecutor{}
+		executor := newScriptedExecutor(t, "v1", scriptedAttempt{
+			result: ProviderResult{ProviderDispatched: true, Accounting: fixtureLedger(7, 3, accounting.ExactCost(0.25, "reported"))},
+			err:    &retry.ProviderError{Err: errors.New("invalid structured output"), Category: retry.CategoryParse, RawResponse: "not-json"},
+		})
 		record, err := Execute(
-			context.Background(), executor, Call{CallType: "structured", ModelID: "fixture-model", Schema: json.RawMessage(`{"type":"object"}`), ValidateStructured: func(any) error { return nil }}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}}, Invocation{
+			context.Background(), executor, Call{CallType: CallTypeStructured, ModelID: "fixture-model", Schema: json.RawMessage(`{"type":"object"}`), ValidateStructured: func(any) error { return nil }}, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}}, Invocation{
 				Binding: ResolvedConnection{Connection: Connection{ID: "primary"}},
 				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
 				CallID:  "call", TraceID: "trace",
@@ -113,7 +123,7 @@ func TestExecutionIdentityAndGlobalAttemptBudget(t *testing.T) {
 		}},
 	)
 	record, err := Execute(
-		context.Background(), executor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{"network"}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}}, Invocation{
+		context.Background(), executor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{"network"}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}}, Invocation{
 			Binding: ResolvedConnection{Connection: Connection{ID: "primary", Provider: "selected-provider", APIInferenceType: "selected-protocol", BaseURL: "https://selected.example/v1"}},
 			Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
 			CallID:  "call", TraceID: "trace",
@@ -140,76 +150,11 @@ func TestExecutionIdentityAndGlobalAttemptBudget(t *testing.T) {
 	}
 }
 
-func fixtureOperation(connection Connection, modelID, version string) cachekey.Operation {
-	return cachekey.Operation{
-		SchemaVersion: cachekey.OperationSchemaVersion, Protocol: connection.APIInferenceType,
-		Endpoint: cachekey.Endpoint{Identity: connection.BaseURL, Method: "POST", Path: "/run"},
-		Model:    modelID, Payload: map[string]any{}, SemanticHeaders: map[string]any{},
-		ResponseProjection: cachekey.ResponseProjection{Provider: connection.Provider, Kind: "fixture", Version: version},
-	}
-}
-
-type repairSequenceExecutor struct {
-	prepares    int
-	executes    int
-	connections []string
-	credentials []string
-}
-
-func (executor *repairSequenceExecutor) Prepare(_ context.Context, connection Connection, credential Credential, call Call) (PreparedOperation, error) {
-	executor.prepares++
-	executor.connections = append(executor.connections, connection.ID)
-	executor.credentials = append(executor.credentials, credential.APIKey)
-	return PreparedOperation{
-		Operation: cachekey.Operation{
-			SchemaVersion: cachekey.OperationSchemaVersion,
-			Protocol:      "fixture", Endpoint: cachekey.Endpoint{Identity: "https://example.com:443", Method: "POST", Path: "/run"},
-			Model: "fixture", Payload: map[string]any{"repair": call.Repair != nil},
-			SemanticHeaders: map[string]any{}, ResponseProjection: cachekey.ResponseProjection{Provider: "fixture", Kind: "fixture", Version: "v1"},
-		},
-		Opaque: call.Repair != nil,
-	}, nil
-}
-
-func (executor *repairSequenceExecutor) Execute(_ context.Context, operation PreparedOperation) (ProviderResult, error) {
-	executor.executes++
-	if operation.Opaque == true {
-		return ProviderResult{ProviderDispatched: true,
-			Output:     map[string]any{"answer": "ok"},
-			Accounting: fixtureLedger(10, 3, accounting.UnavailableCost()),
-		}, nil
-	}
-	return ProviderResult{ProviderDispatched: true,
-		Output:     map[string]any{"answer": float64(42)},
-		Accounting: fixtureLedger(8, 2, accounting.UnavailableCost()),
-	}, nil
-}
-
-type partialFailureExecutor struct{}
-
-func (partialFailureExecutor) Prepare(context.Context, Connection, Credential, Call) (PreparedOperation, error) {
-	return PreparedOperation{Operation: cachekey.Operation{
-		SchemaVersion:      cachekey.OperationSchemaVersion,
-		Protocol:           "fixture",
-		Endpoint:           cachekey.Endpoint{Identity: "https://example.com:443", Method: "POST", Path: "/run"},
-		Model:              "fixture",
-		Payload:            map[string]any{},
-		SemanticHeaders:    map[string]any{},
-		ResponseProjection: cachekey.ResponseProjection{Provider: "fixture", Kind: "fixture", Version: "v1"},
-	}}, nil
-}
-
-func (partialFailureExecutor) Execute(context.Context, PreparedOperation) (ProviderResult, error) {
-	return ProviderResult{ProviderDispatched: true,
-		Accounting: fixtureLedger(7, 3, accounting.ExactCost(0.25, "reported")),
-	}, &retry.ProviderError{Err: errors.New("invalid structured output"), Category: retry.CategoryParse, RawResponse: "not-json"}
-}
-
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-205
 func TestRecoveryExecution(t *testing.T) {
 	t.Run("repair identity survives transient failure", func(t *testing.T) {
-		executor := &recoveryExecutor{failures: []error{nil, &retry.ProviderError{Status: 503}, nil}}
-		connection := Connection{ID: "primary", Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://example.test"}
+		executor := newRecoveryStubExecutor(t, nil, &retry.ProviderError{Status: 503}, nil)
+		connection := progressConnection("primary")
 		record, err := Execute(
 			context.Background(), executor, answerOKCall("selected-model"), retry.Config{Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{"server_error"}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: connection},
@@ -234,9 +179,9 @@ func TestRecoveryExecution(t *testing.T) {
 		}
 	})
 	t.Run("disabled network failure does not choose another target", func(t *testing.T) {
-		executor := &recoveryExecutor{failures: []error{&retry.ProviderError{Code: "ECONNRESET"}, nil}}
+		executor := newRecoveryStubExecutor(t, &retry.ProviderError{Code: "ECONNRESET"}, nil)
 		record, err := Execute(
-			context.Background(), executor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
+			context.Background(), executor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 3, RetryOn: []retry.Category{}, JSONRepair: retry.DefaultPolicy().JSONRepair, Backoff: retry.Backoff{BaseDelayMS: 500, MaxDelayMS: 8000}}, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: Connection{ID: "primary"}},
 				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 				CallID:  "call", TraceID: "trace",
@@ -248,10 +193,10 @@ func TestRecoveryExecution(t *testing.T) {
 	t.Run("server minimum cannot fit deadline", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		executor := &recoveryExecutor{failures: []error{&retry.ProviderError{Status: 503, RetryAfter: time.Hour}, nil}}
+		executor := newRecoveryStubExecutor(t, &retry.ProviderError{Status: 503, RetryAfter: time.Hour}, nil)
 		waits := 0
 		record, err := Execute(
-			ctx, executor, Call{CallType: "text", ModelID: "fixture-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{"server_error"}, Backoff: retry.Backoff{BaseDelayMS: 1, MaxDelayMS: 1}}, Wait: func(context.Context, time.Duration) error { waits++; return nil }}, Invocation{
+			ctx, executor, Call{CallType: CallTypeText, ModelID: "fixture-model"}, retry.Config{Policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{"server_error"}, Backoff: retry.Backoff{BaseDelayMS: 1, MaxDelayMS: 1}}, Wait: func(context.Context, time.Duration) error { waits++; return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: Connection{ID: "primary"}},
 				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 				CallID:  "call", TraceID: "trace",
@@ -262,43 +207,17 @@ func TestRecoveryExecution(t *testing.T) {
 	})
 }
 
-type recoveryExecutor struct {
-	prepares   int
-	dispatched []Call
-	failures   []error
-}
-
-func (executor *recoveryExecutor) Prepare(_ context.Context, connection Connection, _ Credential, call Call) (PreparedOperation, error) {
-	executor.prepares++
-	return PreparedOperation{Operation: fixtureOperation(connection, call.ModelID, "v1"), Opaque: call}, nil
-}
-func (executor *recoveryExecutor) Execute(_ context.Context, operation PreparedOperation) (ProviderResult, error) {
-	call := operation.Opaque.(Call)
-	executor.dispatched = append(executor.dispatched, call)
-	index := len(executor.dispatched) - 1
-	if index < len(executor.failures) && executor.failures[index] != nil {
-		return ProviderResult{ProviderDispatched: true}, executor.failures[index]
-	}
-	if call.CallType == "text" {
-		return ProviderResult{ProviderDispatched: true, Output: "ok"}, nil
-	}
-	if call.Repair == nil {
-		return ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": 42}}, nil
-	}
-	return ProviderResult{ProviderDispatched: true, Output: map[string]any{"answer": "ok"}}, nil
-}
-
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-205
 func TestRecoveryExecutionBounds(t *testing.T) {
-	connection := Connection{ID: "selected", Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://example.test"}
+	connection := progressConnection("selected")
 	credential := Credential{}
 	for _, test := range []struct{ budget, wantAttempts int }{{1, 1}, {2, 2}, {10, 3}} {
 		t.Run(fmt.Sprintf("configured repair stages under budget %d", test.budget), func(t *testing.T) {
-			executor := &recoveryExecutor{}
+			executor := newRecoveryStubExecutor(t)
 			policy := retry.DefaultPolicy()
 			policy.MaxAttempts = test.budget
 			policy.Backoff = retry.Backoff{}
-			record, err := Execute(context.Background(), executor, Call{CallType: "structured", ModelID: "selected-model", Schema: []byte(`{"type":"object"}`), ValidateStructured: func(any) error { return errors.New("still invalid") }}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
+			record, err := Execute(context.Background(), executor, Call{CallType: CallTypeStructured, ModelID: "selected-model", Schema: []byte(`{"type":"object"}`), ValidateStructured: func(any) error { return errors.New("still invalid") }}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 				Binding: ResolvedConnection{Connection: connection, Credential: credential},
 				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 				CallID:  "call", TraceID: "trace",
@@ -309,7 +228,7 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 			if record.Output != nil || record.ResultSource.Kind != ResultSourceNone {
 				t.Fatalf("invalid output exposed: %#v", record)
 			}
-			wantStages := []string{stageOriginalGenerate, stageOriginalRepairInitial, stageOriginalRepairEscalate}
+			wantStages := []string{StageOriginalGenerate, StageOriginalRepairInitial, StageOriginalRepairEscalate}
 			for i, a := range record.Attempts {
 				if a.Number != i+1 || a.Repair != (i > 0) || a.Target.ModelID != "selected-model" || a.Stage != wantStages[i] || a.Number > test.budget {
 					t.Fatalf("wrong attempt facts: %#v", a)
@@ -318,9 +237,9 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 		})
 	}
 	t.Run("success and cache hit", func(t *testing.T) {
-		executor := &recoveryExecutor{}
+		executor := newRecoveryStubExecutor(t)
 		cache := &singleEntryCache{}
-		call := Call{CallType: "text", ModelID: "selected-model", WebSearch: true}
+		call := Call{CallType: CallTypeText, ModelID: "selected-model", WebSearch: true}
 		config := retry.Config{Policy: retry.DefaultPolicy()}
 		fresh, err := Execute(context.Background(), executor, call, config, Invocation{
 			Binding: ResolvedConnection{Connection: connection, Credential: credential},
@@ -330,7 +249,7 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 		if err != nil || len(fresh.Attempts) != 1 || !fresh.Cache.Written {
 			t.Fatalf("fresh record=%#v error=%v", fresh, err)
 		}
-		cache.found = true
+		cache.enableReplay()
 		cached, err := Execute(context.Background(), executor, call, config, Invocation{
 			Binding: ResolvedConnection{Connection: connection, Credential: credential},
 			Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "v1"},
@@ -346,8 +265,8 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 	t.Run("canceled before preparation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		executor := &recoveryExecutor{}
-		record, err := Execute(ctx, executor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: retry.DefaultPolicy()}, Invocation{
+		executor := newRecoveryStubExecutor(t)
+		record, err := Execute(ctx, executor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: retry.DefaultPolicy()}, Invocation{
 			Binding: ResolvedConnection{Connection: connection, Credential: credential},
 			Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 			CallID:  "call", TraceID: "trace",
@@ -359,8 +278,8 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 	t.Run("cancellation during wait prevents next call", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		executor := &recoveryExecutor{failures: []error{&retry.ProviderError{Status: 503}}}
-		record, err := Execute(ctx, executor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: retry.DefaultPolicy(), Wait: func(context.Context, time.Duration) error { cancel(); return nil }}, Invocation{
+		executor := newRecoveryStubExecutor(t, &retry.ProviderError{Status: 503})
+		record, err := Execute(ctx, executor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: retry.DefaultPolicy(), Wait: func(context.Context, time.Duration) error { cancel(); return nil }}, Invocation{
 			Binding: ResolvedConnection{Connection: connection, Credential: credential},
 			Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 			CallID:  "call", TraceID: "trace",
@@ -374,7 +293,7 @@ func TestRecoveryExecutionBounds(t *testing.T) {
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-217
 func TestRecoveryBoundaryAccountingCache(t *testing.T) {
 	t.Parallel()
-	connection := Connection{ID: "selected", Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://example.test"}
+	connection := progressConnection("selected")
 	credential := Credential{}
 	policy := retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{retry.CategoryNetwork}, Backoff: retry.Backoff{}}
 	cache := &singleEntryCache{}
@@ -382,7 +301,7 @@ func TestRecoveryBoundaryAccountingCache(t *testing.T) {
 		scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: fixtureLedger(11, 3, accounting.ExactCost(0.1, "reported"))}, err: &retry.ProviderError{Category: retry.CategoryNetwork, Code: "ECONNRESET"}},
 		scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "accepted", Accounting: fixtureLedger(17, 5, accounting.ExactCost(0.2, "reported"))}},
 	)
-	record, err := Execute(context.Background(), executor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
+	record, err := Execute(context.Background(), executor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 		Binding: ResolvedConnection{Connection: connection, Credential: credential},
 		Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "operation-v2"},
 		CallID:  "call", TraceID: "trace",
@@ -397,9 +316,9 @@ func TestRecoveryBoundaryAccountingCache(t *testing.T) {
 		t.Fatalf("result ledger/cache = %#v / %#v", record.Accounting.Result, record.Cache)
 	}
 
-	cache.found = true
+	cache.enableReplay()
 	hitExecutor := newScriptedExecutor(t, "v3")
-	hit, err := Execute(context.Background(), hitExecutor, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: policy}, Invocation{
+	hit, err := Execute(context.Background(), hitExecutor, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: policy}, Invocation{
 		Binding: ResolvedConnection{Connection: connection, Credential: credential},
 		Cache:   CacheOptions{Store: cache, Mode: cachekey.ModeCache, Version: "operation-v2"},
 		CallID:  "hit", TraceID: "trace",
@@ -412,7 +331,7 @@ func TestRecoveryBoundaryAccountingCache(t *testing.T) {
 		scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: fixtureLedger(11, 3, accounting.ExactCost(0.1, "reported"))}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 		scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "must not publish", Accounting: Ledger{Usage: Usage{InputTokens: -1, Status: accounting.UsagePartial}, Cost: accounting.UnavailableCost()}}},
 	)
-	failed, err := Execute(context.Background(), invalid, Call{CallType: "text", ModelID: "selected-model"}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
+	failed, err := Execute(context.Background(), invalid, Call{CallType: CallTypeText, ModelID: "selected-model"}, retry.Config{Policy: policy, Wait: func(context.Context, time.Duration) error { return nil }}, Invocation{
 		Binding: ResolvedConnection{Connection: connection, Credential: credential},
 		Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "operation-v2"},
 		CallID:  "invalid", TraceID: "trace",
@@ -426,7 +345,7 @@ func TestRecoveryBoundaryAccountingCache(t *testing.T) {
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-226
 func TestRecoveryIntegrityAccounting(t *testing.T) {
 	t.Parallel()
-	connection := Connection{ID: "selected", Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://example.test"}
+	connection := progressConnection("selected")
 	credential := Credential{}
 	measuredUsage, err := accounting.CompleteUsage(2, 0, 0, 1, 0)
 	if err != nil {
@@ -458,7 +377,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 				scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: tc.first}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 				scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "accepted", Accounting: tc.second}},
 			)
-			record, err := run(t, executor, Call{CallType: "text"}, policy)
+			record, err := run(t, executor, Call{CallType: CallTypeText}, policy)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -477,7 +396,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: empty}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: empty}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 		)
-		record, err := run(t, executor, Call{CallType: "text"}, policy)
+		record, err := run(t, executor, Call{CallType: CallTypeText}, policy)
 		if err == nil || record.Accounting.Provider.Usage.Status != accounting.UsageUnavailable || record.Accounting.Provider.Cost.Status != accounting.CostUnknown || record.Accounting.Provider.Cost.KnownSubtotalUSD != 0 || record.Accounting.Provider.Cost.KnownObservations != 0 || record.Accounting.Provider.Cost.UnknownObservations != 2 {
 			t.Fatalf("all unknown provider ledger=%#v error=%v", record.Accounting.Provider, err)
 		}
@@ -488,7 +407,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 			scriptedAttempt{result: ProviderResult{Accounting: empty}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "accepted", Accounting: measured}},
 		)
-		record, err := run(t, executor, Call{CallType: "text"}, policy)
+		record, err := run(t, executor, Call{CallType: CallTypeText}, policy)
 		if err != nil || record.Accounting.Provider != measured {
 			t.Fatalf("pre-dispatch provider ledger=%#v error=%v", record.Accounting.Provider, err)
 		}
@@ -504,7 +423,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: zero}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "accepted", Accounting: empty}},
 		)
-		record, err := run(t, executor, Call{CallType: "text"}, policy)
+		record, err := run(t, executor, Call{CallType: CallTypeText}, policy)
 		if err != nil || record.Accounting.Provider.Usage.Status != accounting.UsagePartial || record.Accounting.Provider.Usage.TotalTokens() != 0 || record.Accounting.Provider.Cost.KnownSubtotalUSD != 0 || record.Accounting.Provider.Cost.KnownObservations != 1 || record.Accounting.Provider.Cost.UnknownObservations != 1 {
 			t.Fatalf("zero plus unknown provider ledger=%#v error=%v", record.Accounting.Provider, err)
 		}
@@ -517,7 +436,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: usageOnly}, err: &retry.ProviderError{Category: retry.CategoryNetwork}},
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Output: "accepted", Accounting: costOnly}},
 		)
-		record, err := run(t, executor, Call{CallType: "text"}, policy)
+		record, err := run(t, executor, Call{CallType: CallTypeText}, policy)
 		provider := record.Accounting.Provider
 		if err != nil || provider.Usage.Status != accounting.UsagePartial || provider.Usage.TotalTokens() != 3 || provider.Cost.Status != accounting.CostPartial || provider.Cost.KnownSubtotalUSD != 0.02 || provider.Cost.KnownObservations != 1 || provider.Cost.UnknownObservations != 1 {
 			t.Fatalf("independent coverage provider ledger=%#v error=%v", provider, err)
@@ -529,7 +448,7 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 		executor := newScriptedExecutor(t, "v3",
 			scriptedAttempt{result: ProviderResult{ProviderDispatched: true, Accounting: invalidUsage}},
 		)
-		record, err := run(t, executor, Call{CallType: "text"}, retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}})
+		record, err := run(t, executor, Call{CallType: CallTypeText}, retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}})
 		var providerErr *retry.ProviderError
 		if err == nil || !errors.As(err, &providerErr) || providerErr.Code != "ACCOUNTING_INVALID" || record.Accounting.Provider.Cost != accounting.ExactCost(0.02, "reported") || record.Output != nil {
 			t.Fatalf("invalid dimension record=%#v error=%v", record, err)
@@ -598,7 +517,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 			}
 			if tc.failMarshal {
 				var providerSpan, attemptSpan *retry.ProviderError
-				if !errors.Is(err, encodingErr) || record.StopReason != "terminal_error" || record.Attempts[0].Category != retry.CategoryOther || record.Attempts[0].Retryable ||
+				if !errors.Is(err, encodingErr) || record.StopReason != StopReasonTerminalError || record.Attempts[0].Category != retry.CategoryOther || record.Attempts[0].Retryable ||
 					!errors.As(observer.provider, &providerSpan) || !errors.As(observer.attempt, &attemptSpan) || attemptSpan.Category != retry.CategoryOther || providerSpan.Category != retry.CategoryOther ||
 					record.Accounting.Provider.Cost != ledger.Cost || cache.writes != 0 {
 					t.Fatalf("err=%v attempt=%+v provider span=%v attempt span=%v cost=%+v writes=%d", err, record.Attempts[0], observer.provider, observer.attempt, record.Accounting.Provider.Cost, cache.writes)

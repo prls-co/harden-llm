@@ -11,6 +11,59 @@ import (
 	"github.com/prls-co/harden-llm/internal/retry"
 )
 
+const (
+	CallTypeText       = "text"
+	CallTypeStructured = "structured"
+
+	ProgressRunStarted  = "run.started"
+	ProgressRunProgress = "run.progress"
+	ProgressRunTerminal = "run.terminal"
+
+	BranchOriginal = "original"
+	BranchRerun    = "rerun"
+
+	StageOriginalGenerate       = "original.generate"
+	StageOriginalRepairInitial  = "original.repair.initial"
+	StageOriginalRepairEscalate = "original.repair.escalation"
+	StageRerunGenerate          = "rerun.generate"
+	StageRerunRepairInitial     = "rerun.repair.initial"
+	StageRerunRepairEscalate    = "rerun.repair.escalation"
+
+	StopReasonSucceeded          = "succeeded"
+	StopReasonCanceled           = "canceled"
+	StopReasonDeadlineExceeded   = "deadline_exceeded"
+	StopReasonAttemptsExhausted  = "attempts_exhausted"
+	StopReasonRecoveryExhausted  = "recovery_exhausted"
+	StopReasonRepairInputLimit   = "repair_input_limit_exceeded"
+	StopReasonResponseLimit      = "response_limit_exceeded"
+	StopReasonConfigurationError = "configuration_error"
+	StopReasonTerminalError      = "terminal_error"
+
+	CacheStatusSkipped     = "skipped"
+	CacheStatusHit         = "hit"
+	CacheStatusMiss        = "miss"
+	CacheStatusRefresh     = "refresh"
+	CacheStatusWriteFailed = "write_failed"
+
+	CompletedByGeneration = "generation"
+	CompletedByRepair     = "repair"
+
+	ErrCodeExecutionUnconfirmed = "execution_unconfirmed"
+)
+
+// UnconfirmedError is implemented by transport or effect errors whose remote
+// execution state is unknown after dispatch; the runtime never retries them.
+type UnconfirmedError interface {
+	error
+	InferenceUnconfirmed() bool
+}
+
+// NativeResponseRoute is optionally implemented by PreparedOperation.Opaque
+// when an executor restricts native-envelope retention to matching protocols.
+type NativeResponseRoute interface {
+	PermitsNativeResponse() bool
+}
+
 type Connection struct {
 	ID                string
 	Provider          string
@@ -112,6 +165,16 @@ type Call struct {
 	Observer           Observer
 	// Progress runs synchronously in execution order. The callback may retain snapshots.
 	Progress func(ProgressSnapshot)
+}
+
+// forExecutor strips runtime-owned callbacks and unrelated connection bindings
+// while keeping ProviderCall source-compatible for public Executor callers.
+func (call Call) forExecutor() Call {
+	call.Connections = nil
+	call.Observer = nil
+	call.Progress = nil
+	call.ValidateStructured = nil
+	return call
 }
 
 // Origin is the bounded, non-authoritative source correlation attached by a
@@ -229,10 +292,10 @@ type StreamDiagnostics struct {
 }
 
 type WaitDiagnostics struct {
-	Reason     string        `json:"reason,omitempty"`
-	Planned    time.Duration `json:"plannedMs"`
-	Actual     time.Duration `json:"actualMs"`
-	RetryAfter time.Duration `json:"retryAfterMs,omitempty"`
+	Reason     string
+	Planned    time.Duration
+	Actual     time.Duration
+	RetryAfter time.Duration
 }
 
 type waitDiagnosticsWire struct {
@@ -360,6 +423,20 @@ type Diagnostics struct {
 	BranchCaches      []BranchCache
 }
 
+func (diagnostics *Diagnostics) addStream(stream StreamDiagnostics) {
+	diagnostics.ReceivedBytes += stream.ReceivedBytes
+	diagnostics.EventCount += stream.EventCount
+	diagnostics.OutputBytes += stream.OutputBytes
+	diagnostics.OutputCodePoints += stream.OutputCodePoints
+}
+
+func (diagnostics Diagnostics) copyCountersTo(snapshot *ProgressSnapshot) {
+	snapshot.ReceivedBytes = diagnostics.ReceivedBytes
+	snapshot.EventCount = diagnostics.EventCount
+	snapshot.OutputBytes = diagnostics.OutputBytes
+	snapshot.OutputCodePoints = diagnostics.OutputCodePoints
+}
+
 type diagnosticsWire struct {
 	Stage              string        `json:"stage,omitempty"`
 	Branch             string        `json:"branch,omitempty"`
@@ -383,8 +460,7 @@ type diagnosticsWire struct {
 func (diagnostics Diagnostics) MarshalJSON() ([]byte, error) {
 	var effectiveTimeoutMs *int64
 	if diagnostics.EffectiveTimeout != nil {
-		value := diagnostics.EffectiveTimeout.Milliseconds()
-		effectiveTimeoutMs = &value
+		effectiveTimeoutMs = valuePointer(diagnostics.EffectiveTimeout.Milliseconds())
 	}
 	return json.Marshal(diagnosticsWire{
 		Stage: diagnostics.Stage, Branch: diagnostics.Branch, StopReason: diagnostics.StopReason,
@@ -417,13 +493,25 @@ func (diagnostics *Diagnostics) UnmarshalJSON(encoded []byte) error {
 }
 
 type BranchCache struct {
-	Branch           string
-	GenerationTarget ExecutionTarget
-	Cache            CacheFacts
+	Branch           string          `json:"branch"`
+	GenerationTarget ExecutionTarget `json:"generationTarget"`
+	Cache            CacheFacts      `json:"cache"`
+}
+
+func valuePointer[T any](value T) *T {
+	return &value
 }
 
 func durationPointer(value time.Duration) *time.Duration {
-	return &value
+	return valuePointer(value)
+}
+
+func clonePointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	cloned := *value
+	return &cloned
 }
 
 type CacheFacts struct {

@@ -48,14 +48,9 @@ func (progress *progressEmitter) emit(event ProgressSnapshot) {
 
 	var accountingSnapshot *Accounting
 	if len(record.Attempts) > 0 {
-		value := record.Accounting
-		accountingSnapshot = &value
+		accountingSnapshot = clonePointer(&record.Accounting)
 	}
-	var effectiveTimeout *time.Duration
-	if record.Diagnostics.EffectiveTimeout != nil {
-		value := *record.Diagnostics.EffectiveTimeout
-		effectiveTimeout = &value
-	}
+	effectiveTimeout := clonePointer(record.Diagnostics.EffectiveTimeout)
 
 	totals := record.Diagnostics
 	if activeStream := progress.activeStream; activeStream != nil {
@@ -66,10 +61,7 @@ func (progress *progressEmitter) emit(event ProgressSnapshot) {
 	event.AttemptsRemaining = remainingAttempts(event.MaxAttempts, event.AttemptsUsed)
 	event.ElapsedMs = max(now().Sub(progress.startedAt).Milliseconds(), 0)
 	event.StopReason = record.StopReason
-	event.ReceivedBytes = totals.ReceivedBytes
-	event.EventCount = totals.EventCount
-	event.OutputBytes = totals.OutputBytes
-	event.OutputCodePoints = totals.OutputCodePoints
+	totals.copyCountersTo(&event)
 	event.LastActivity = now()
 	event.EffectiveTimeout = effectiveTimeout
 	event.Origin = record.Origin
@@ -77,8 +69,7 @@ func (progress *progressEmitter) emit(event ProgressSnapshot) {
 	event.Accounting = accountingSnapshot
 
 	if deadline, ok := progress.ctx.Deadline(); ok {
-		remaining := max(deadline.Sub(now()).Milliseconds(), 0)
-		event.DeadlineRemainingMs = &remaining
+		event.DeadlineRemainingMs = valuePointer(max(deadline.Sub(now()).Milliseconds(), 0))
 	}
 	progress.report(event)
 }
@@ -105,12 +96,4 @@ func cloneAttempts(attempts []AttemptRecord) []AttemptRecord {
 		}
 	}
 	return result
-}
-
-func clonePointer[T any](value *T) *T {
-	if value == nil {
-		return nil
-	}
-	cloned := *value
-	return &cloned
 }

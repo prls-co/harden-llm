@@ -4,21 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
-	"github.com/prls-co/harden-llm/internal/accounting"
-	"github.com/prls-co/harden-llm/internal/cachekey"
 	"github.com/prls-co/harden-llm/internal/retry"
-)
-
-const (
-	stageOriginalGenerate       = "original.generate"
-	stageOriginalRepairInitial  = "original.repair.initial"
-	stageOriginalRepairEscalate = "original.repair.escalation"
-	stageRerunGenerate          = "rerun.generate"
-	stageRerunRepairInitial     = "rerun.repair.initial"
-	stageRerunRepairEscalate    = "rerun.repair.escalation"
 )
 
 type recoveryStage struct {
@@ -53,26 +43,34 @@ type recoveryPlan struct {
 	policy     retry.Policy
 }
 
+type recoveryStepAction uint8
+
+const (
+	actionFail recoveryStepAction = iota
+	actionTransportRetry
+	actionAdvanceStage
+)
+
 func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, config retry.Config, invocation Invocation) (record CallRecord, err error) {
 	selected := targetFromConnection(invocation.Binding.Connection, call.ModelID)
 	ctx, finishRuntime := startRuntime(ctx, call.Observer, selected, call.CallType)
-	defer func() { finishRuntime(ObserverError(err)) }()
+	defer func() { finishRuntime(err) }()
 	record = newCallRecord(invocation, selected, call.Origin)
 	if err := executionContextError(ctx, config.Now()); err != nil {
 		record.StopReason = stopReasonFor(err)
 		return record, err
 	}
-	if invocation.Cache.Mode != cachekey.ModeOff && invocation.Cache.Store == nil {
-		return record, errors.New("runtime cache is required when cache mode is active")
+	if err := invocation.Cache.validateStore(); err != nil {
+		return record, err
 	}
 	startedAt := config.Now()
 	record.startTiming(ctx, startedAt)
 	plan := recoveryPlan{now: config.Now, executor: executor, baseCall: call, invocation: invocation, policy: config.Policy}
 	stages := recoveryStages(config.Policy)
 	var work plannedWork
-	progress := newProgressEmitter(ctx, call, config, &record, startedAt)
+	run := newExecutionRun(ctx, executor, call, config, invocation, &record, startedAt)
 	emit := func(eventType string, attempt int, terminal bool) {
-		progress.emit(ProgressSnapshot{
+		run.progress.emit(ProgressSnapshot{
 			Type: eventType, Stage: work.stage.name, Branch: work.stage.branch, ConnectionID: work.binding.Connection.ID,
 			ReasoningEffort: work.call.ReasoningEffort, Attempt: attempt, Terminal: terminal,
 		})
@@ -81,7 +79,7 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 		record.finishDiagnostics(config, startedAt, err)
 		if work.stage.name != "" {
 			record.Diagnostics.Stage = work.stage.name
-			emit("run.terminal", work.lastAttempt, true)
+			emit(ProgressRunTerminal, work.lastAttempt, true)
 		}
 	}()
 
@@ -94,8 +92,8 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 		return record, err
 	}
 	// A cache hit has the same start event and correlation IDs as a provider run.
-	emit("run.started", 0, false)
-	if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, work.call, work.prepared, config.Now); served || err != nil {
+	emit(ProgressRunStarted, 0, false)
+	if served, err := run.lookupCache(branch.binding.Connection, branch.target, work.call, work.prepared); served || err != nil {
 		return record, err
 	}
 	// A generation cache hit is authoritative even if its historical producer
@@ -104,93 +102,103 @@ func executeRecoveryPlan(ctx context.Context, executor Executor, call Call, conf
 		return record, &ConfigurationError{Err: err}
 	}
 
-	providerAccumulator := accounting.NewProviderAccumulator()
 	stageIndex := 0
 	for attempt := 1; ; attempt++ {
-		emit("run.progress", attempt-1, false)
+		emit(ProgressRunProgress, attempt-1, false)
 		if err := executionContextError(ctx, config.Now()); err != nil {
 			return record, err
-		}
-		started := config.Now().UTC()
-		result, failure, observation := progress.dispatch(ctx, executor, work.prepared, work.call, work.target, attempt, func() {
-			emit("run.progress", attempt, false)
-		})
-		finished := config.Now().UTC()
-		failure = record.accountAttempt(&providerAccumulator, work.binding.Connection, &result, failure)
-		if failure == nil {
-			if work.stage.repair {
-				result.Search = branch.search
-			}
-			failure = admitProviderResult(observation.attemptContext, work.binding.Connection, work.target, work.call, &result, work.prepared)
 		}
 		hasNext := stageIndex+1 < len(stages)
 		needsRepairInput := hasNext && stages[stageIndex+1].repair && attempt < config.Policy.MaxAttempts
-		failure, classification, previousOutput := record.finalizeAttempt(ctx, config, observation, result, failure, attempt, needsRepairInput)
-		semanticParse := classification.Category == retry.CategoryParse && !inferenceUnconfirmed(failure)
-		if semanticParse && hasNext {
-			classification.Retryable = true
-		}
-		attemptRecord := work.attemptRecord(attempt, branch.history)
-		attemptRecord.setOutcome(result, classification, started, finished, max(0, config.Now().Sub(started)))
-		record.Attempts = append(record.Attempts, attemptRecord)
-		work.lastAttempt = attempt
-		emit("run.progress", attempt, false)
-		observation.finishAttempt(ObserverError(failure))
-
-		if failure == nil {
-			record.acceptProviderResult(result, attempt, work.target)
-			completedBy := "generation"
+		outcome := run.runAttempt(attemptSpec{
+			number:           attempt,
+			connection:       work.binding.Connection,
+			target:           work.target,
+			call:             work.call,
+			prepared:         work.prepared,
+			recordTemplate:   work.attemptRecord(attempt, branch.history),
+			inheritedSearch:  branch.search,
+			inheritSearch:    work.stage.repair,
+			needsRepairInput: needsRepairInput,
+			allowParseNext:   hasNext,
+			onStreamProgress: func() { emit(ProgressRunProgress, attempt, false) },
+			onAttemptRecorded: func() {
+				work.lastAttempt = attempt
+				emit(ProgressRunProgress, attempt, false)
+			},
+		})
+		if outcome.failure == nil {
+			completedBy := CompletedByGeneration
 			if work.stage.repair {
-				completedBy = "repair"
+				completedBy = CompletedByRepair
 			}
-			record.writeCachedResult(ctx, invocation.Cache.Store, call.Observer, result, branch.target, completedBy)
+			run.completeWithResult(outcome.result, attempt, work.target, branch.target, completedBy)
 			return record, nil
 		}
-		if !semanticParse && !classification.Retryable {
-			return record, failure
-		}
-		if attempt == config.Policy.MaxAttempts {
-			record.StopReason = "attempts_exhausted"
-			return record, failure
-		}
-		if !semanticParse {
-			if err := record.waitBeforeRetry(ctx, work.call, classification, config); err != nil {
+
+		action, stopReason := decideRecoveryStep(attempt, config.Policy.MaxAttempts, hasNext, outcome.semanticParse, outcome.classification)
+		switch action {
+		case actionFail:
+			if stopReason != "" {
+				record.StopReason = stopReason
+			}
+			return record, outcome.failure
+		case actionTransportRetry:
+			if err := run.waitBeforeRetry(work.call, outcome.classification); err != nil {
 				return record, err
 			}
-			continue
-		}
-		if !hasNext {
-			record.StopReason = "recovery_exhausted"
-			return record, failure
-		}
-		if err := executionContextError(ctx, config.Now()); err != nil {
-			return record, executionContextFailure(failure, err)
-		}
-		if !work.stage.repair {
-			branch.search = result.Search
-			if ValidateSearchResult(branch.search) != nil {
-				branch.search = nil
-			}
-		}
-		branch.history = append(branch.history, RepairHistoryEntry{
-			Stage: work.stage.name, Attempt: attempt, Output: previousOutput, ValidationError: boundedError(failure),
-		})
-		next, err := plan.prepare(ctx, stages[stageIndex+1], branch, attempt+1)
-		if err != nil {
-			return record, err
-		}
-		stageIndex++
-		work = next
-		if !work.stage.repair {
-			branch = work.generation()
-			if err := record.beginBranch(work); err != nil {
+		case actionAdvanceStage:
+			served, err := run.advanceStage(&plan, stages[stageIndex+1], attempt, outcome, &work, &branch)
+			if served || err != nil {
 				return record, err
 			}
-			if served, err := record.lookupCache(ctx, invocation.Cache.Store, branch.binding.Connection, branch.target, work.call, work.prepared, config.Now); served || err != nil {
-				return record, err
-			}
+			stageIndex++
 		}
 	}
+}
+
+func decideRecoveryStep(attempt, maxAttempts int, hasNext, semanticParse bool, classification retry.Classification) (recoveryStepAction, string) {
+	if !semanticParse && !classification.Retryable {
+		return actionFail, ""
+	}
+	if attempt == maxAttempts {
+		return actionFail, StopReasonAttemptsExhausted
+	}
+	if !semanticParse {
+		return actionTransportRetry, ""
+	}
+	if !hasNext {
+		return actionFail, StopReasonRecoveryExhausted
+	}
+	return actionAdvanceStage, ""
+}
+
+func (run *executionRun) advanceStage(plan *recoveryPlan, nextStage recoveryStage, attempt int, outcome attemptOutcome, work *plannedWork, branch *generationBranch) (bool, error) {
+	if err := executionContextError(run.ctx, run.config.Now()); err != nil {
+		return false, executionContextFailure(outcome.failure, err)
+	}
+	if !work.stage.repair {
+		branch.search = outcome.result.Search
+		if ValidateSearchResult(branch.search) != nil {
+			branch.search = nil
+		}
+	}
+	branch.history = append(branch.history, RepairHistoryEntry{
+		Stage: work.stage.name, Attempt: attempt, Output: outcome.repairInput, ValidationError: boundedError(outcome.failure),
+	})
+	next, err := plan.prepare(run.ctx, nextStage, *branch, attempt+1)
+	if err != nil {
+		return false, err
+	}
+	*work = next
+	if !work.stage.repair {
+		*branch = work.generation()
+		if err := run.record.beginBranch(*work); err != nil {
+			return false, err
+		}
+		return run.lookupCache(branch.binding.Connection, branch.target, work.call, work.prepared)
+	}
+	return false, nil
 }
 
 func (work plannedWork) generation() generationBranch {
@@ -237,7 +245,7 @@ func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branc
 				return plannedWork{}, &ConfigurationError{Err: errors.New("runtime recovery upstream is not configured")}
 			}
 		}
-		call.ProviderOptions = cloneMap(target.ProviderOptions)
+		call.ProviderOptions = maps.Clone(target.ProviderOptions)
 		if call.OptionProtocol == "" || target.ReasoningEffort != "" {
 			call.ReasoningEffort = target.ReasoningEffort
 		}
@@ -253,11 +261,11 @@ func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branc
 }
 
 func recoveryStages(policy retry.Policy) []recoveryStage {
-	stages := []recoveryStage{{name: stageOriginalGenerate, branch: "original"}}
-	stages = appendRepairStages(stages, "original", stageOriginalRepairInitial, stageOriginalRepairEscalate, policy.JSONRepair)
+	stages := []recoveryStage{{name: StageOriginalGenerate, branch: BranchOriginal}}
+	stages = appendRepairStages(stages, BranchOriginal, StageOriginalRepairInitial, StageOriginalRepairEscalate, policy.JSONRepair)
 	if policy.Rerun != nil {
-		stages = append(stages, recoveryStage{name: stageRerunGenerate, branch: "rerun", target: &policy.Rerun.Target})
-		stages = appendRepairStages(stages, "rerun", stageRerunRepairInitial, stageRerunRepairEscalate, policy.Rerun.JSONRepair)
+		stages = append(stages, recoveryStage{name: StageRerunGenerate, branch: BranchRerun, target: &policy.Rerun.Target})
+		stages = appendRepairStages(stages, BranchRerun, StageRerunRepairInitial, StageRerunRepairEscalate, policy.Rerun.JSONRepair)
 	}
 	return stages
 }
@@ -302,60 +310,47 @@ func boundedError(err error) string {
 // Keep the underlying type and message available to existing API error mappers.
 type ConfigurationError struct{ Err error }
 
-func (e *ConfigurationError) Error() string { return e.Err.Error() }
-func (e *ConfigurationError) Unwrap() error { return e.Err }
+func (e *ConfigurationError) Error() string {
+	if e == nil || e.Err == nil {
+		return "runtime configuration error"
+	}
+	return e.Err.Error()
+}
+
+func (e *ConfigurationError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 func stopReasonFor(err error) string {
 	switch {
 	case err == nil:
-		return "succeeded"
+		return StopReasonSucceeded
 	case errors.Is(err, context.Canceled):
-		return "canceled"
+		return StopReasonCanceled
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
+		return StopReasonDeadlineExceeded
 	default:
 		var providerError *retry.ProviderError
 		if errors.As(err, &providerError) {
 			switch providerError.Code {
 			case "REPAIR_INPUT_LIMIT":
-				return "repair_input_limit_exceeded"
+				return StopReasonRepairInputLimit
 			case "RESPONSE_TOO_LARGE":
-				return "response_limit_exceeded"
+				return StopReasonResponseLimit
 			}
 		}
 		var config *ConfigurationError
 		if errors.As(err, &config) {
-			return "configuration_error"
+			return StopReasonConfigurationError
 		}
-		return "terminal_error"
+		return StopReasonTerminalError
 	}
 }
 
 func (record *CallRecord) beginBranch(work plannedWork) error {
 	record.Branch, record.GenerationTarget = work.stage.branch, work.target
-	if record.Cache.Mode == cachekey.ModeOff {
-		return nil
-	}
-	hash, err := cachekey.Hash(work.prepared.Operation, record.Cache.Version)
-	if err != nil {
-		return err
-	}
-	record.Cache.OperationHash = hash
-	if record.Branch == "original" {
-		record.Cache.OriginalOperationHash = hash
-	} else {
-		record.Cache.RerunOperationHash = hash
-	}
-	return nil
-}
-
-func cloneMap(input map[string]any) map[string]any {
-	if input == nil {
-		return nil
-	}
-	output := make(map[string]any, len(input))
-	for key, value := range input {
-		output[key] = value
-	}
-	return output
+	return record.setGenerationHash(work.prepared.Operation, true)
 }

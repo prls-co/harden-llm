@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
 )
@@ -18,6 +17,13 @@ type CacheOptions struct {
 	Store   Cache
 	Mode    cachekey.Mode
 	Version string
+}
+
+func (options CacheOptions) validateStore() error {
+	if options.Mode != cachekey.ModeOff && options.Store == nil {
+		return errors.New("runtime cache is required when cache mode is active")
+	}
+	return nil
 }
 
 type Cache interface {
@@ -40,7 +46,7 @@ func (record *CallRecord) serveCached(cached CachedResult) {
 	record.ProjectionCallID = cached.ProjectionCallID
 	record.ResponseCreatedAt = cached.ResponseCreatedAt
 	record.ResultSource = ResultSource{Kind: ResultSourceCache, Producer: &cached.Producer}
-	record.Cache.Status, record.Cache.Served = "hit", true
+	record.Cache.Status, record.Cache.Served = CacheStatusHit, true
 }
 
 func (record *CallRecord) rememberBranchCache(branch string, target ExecutionTarget) {
@@ -49,17 +55,18 @@ func (record *CallRecord) rememberBranchCache(branch string, target ExecutionTar
 	})
 }
 
-func (record *CallRecord) writeCachedResult(ctx context.Context, cache Cache, observer Observer, result ProviderResult, generationTarget ExecutionTarget, completedBy string) {
+func (run *executionRun) writeCachedResult(result ProviderResult, generationTarget ExecutionTarget, completedBy string) {
+	record := run.record
 	if record.Cache.Mode == cachekey.ModeOff {
 		return
 	}
-	cacheContext, finish := startCache(ctx, observer, "write")
-	err := cache.Set(cacheContext, record.Cache.OperationHash, record.Cache.Version, CachedResult{
+	cacheContext, finish := startCache(run.ctx, run.baseCall.Observer, "write")
+	err := run.invocation.Cache.Store.Set(cacheContext, record.Cache.OperationHash, record.Cache.Version, CachedResult{
 		ProjectionCallID: record.CallID, ResponseCreatedAt: record.ResponseCreatedAt, ProviderResult: result,
 		Producer: *record.ResultSource.Producer, GenerationTarget: generationTarget, CompletedBy: completedBy,
 	})
 	if err != nil {
-		record.Cache.Status = "write_failed"
+		record.Cache.Status = CacheStatusWriteFailed
 		finish(record.Cache.Status, err)
 		return
 	}
@@ -67,26 +74,43 @@ func (record *CallRecord) writeCachedResult(ctx context.Context, cache Cache, ob
 	record.Cache.Written = true
 }
 
+func (record *CallRecord) setGenerationHash(operation cachekey.Operation, trackBranchHashes bool) error {
+	if record.Cache.Mode == cachekey.ModeOff {
+		return nil
+	}
+	hash, err := cachekey.Hash(operation, record.Cache.Version)
+	if err != nil {
+		return err
+	}
+	record.Cache.OperationHash = hash
+	if trackBranchHashes {
+		if record.Branch == BranchOriginal {
+			record.Cache.OriginalOperationHash = hash
+		} else {
+			record.Cache.RerunOperationHash = hash
+		}
+	}
+	return nil
+}
+
 // lookupCache runs after the active generation hash is known. Repair attempts
 // leave that identity untouched, so both execution paths replay the same data.
-func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connection Connection, target ExecutionTarget, call Call, prepared PreparedOperation, now func() time.Time) (bool, error) {
+func (run *executionRun) lookupCache(connection Connection, target ExecutionTarget, call Call, prepared PreparedOperation) (bool, error) {
+	record := run.record
 	switch record.Cache.Mode {
 	case cachekey.ModeOff:
 		return false, nil
 	case cachekey.ModeRefresh:
-		record.Cache.Status = "refresh"
+		record.Cache.Status = CacheStatusRefresh
 	default:
-		cacheContext, finish := startCache(ctx, call.Observer, "lookup")
-		cached, found, err := cache.Get(cacheContext, record.Cache.OperationHash, record.Cache.Version)
-		if stopped := executionContextError(ctx, now()); stopped != nil {
+		cacheContext, finish := startCache(run.ctx, call.Observer, "lookup")
+		cached, found, err := run.invocation.Cache.Store.Get(cacheContext, record.Cache.OperationHash, record.Cache.Version)
+		if stopped := executionContextError(run.ctx, run.config.Now()); stopped != nil {
 			err = stopped
 		}
 		if err == nil && found {
-			if validateCacheProvenance(cached, target, call.CallType) != nil ||
-				admitObservedResult(cacheContext, connection, cached.Producer, call, &cached.ProviderResult, cached.CompletedBy == "repair", cached.CompletedBy == "generation" && PermitsNativeResponse(prepared)) != nil {
-				err = ErrCacheIntegrity
-			}
-			if stopped := executionContextError(ctx, now()); stopped != nil {
+			err = validateCachedHit(cacheContext, connection, target, call, prepared, &cached)
+			if stopped := executionContextError(run.ctx, run.config.Now()); stopped != nil {
 				err = stopped
 			}
 		}
@@ -96,14 +120,28 @@ func (record *CallRecord) lookupCache(ctx context.Context, cache Cache, connecti
 		}
 		if found {
 			record.serveCached(cached)
-			finish("hit", nil)
+			finish(CacheStatusHit, nil)
 		} else {
-			finish("miss", nil)
-			record.Cache.Status = "miss"
+			finish(CacheStatusMiss, nil)
+			record.Cache.Status = CacheStatusMiss
 		}
 	}
 	record.rememberBranchCache(record.Branch, target)
 	return record.Cache.Served, nil
+}
+
+func validateCachedHit(ctx context.Context, connection Connection, target ExecutionTarget, call Call, prepared PreparedOperation, cached *CachedResult) error {
+	if validateCacheProvenance(*cached, target, call.CallType) != nil {
+		return ErrCacheIntegrity
+	}
+	policy := admissionPolicy{
+		repair:         cached.CompletedBy == CompletedByRepair,
+		nativeEligible: cached.CompletedBy == CompletedByGeneration && PermitsNativeResponse(prepared),
+	}
+	if admitObservedResult(ctx, connection, cached.Producer, call, &cached.ProviderResult, policy) != nil {
+		return ErrCacheIntegrity
+	}
+	return nil
 }
 
 func validateCacheProvenance(cached CachedResult, generation ExecutionTarget, callType string) error {
@@ -115,10 +153,10 @@ func validateCacheProvenance(cached CachedResult, generation ExecutionTarget, ca
 		return err
 	}
 	switch cached.CompletedBy {
-	case "generation":
+	case CompletedByGeneration:
 		return validateCacheProducer(cached.Producer, generation)
-	case "repair":
-		if callType == "structured" && completeTarget(cached.GenerationTarget) && completeTarget(cached.Producer) {
+	case CompletedByRepair:
+		if callType == CallTypeStructured && completeTarget(cached.GenerationTarget) && completeTarget(cached.Producer) {
 			return nil
 		}
 	}
@@ -127,13 +165,20 @@ func validateCacheProvenance(cached CachedResult, generation ExecutionTarget, ca
 
 func validateCacheProducer(producer, expected ExecutionTarget) error {
 	// Connections that represent the same semantic target may share a domain.
-	if strings.TrimSpace(producer.ConnectionID) == "" || producer.Provider != expected.Provider || producer.Protocol != expected.Protocol || producer.Endpoint != expected.Endpoint || producer.ModelID != expected.ModelID {
+	sameTarget := producer.Provider == expected.Provider &&
+		producer.Protocol == expected.Protocol &&
+		producer.Endpoint == expected.Endpoint &&
+		producer.ModelID == expected.ModelID
+	if strings.TrimSpace(producer.ConnectionID) == "" || !sameTarget {
 		return ErrCacheIntegrity
 	}
 	return nil
 }
 
 func completeTarget(target ExecutionTarget) bool {
-	return strings.TrimSpace(target.ConnectionID) != "" && strings.TrimSpace(target.Provider) != "" &&
-		strings.TrimSpace(target.Protocol) != "" && strings.TrimSpace(target.Endpoint) != "" && strings.TrimSpace(target.ModelID) != ""
+	return strings.TrimSpace(target.ConnectionID) != "" &&
+		strings.TrimSpace(target.Provider) != "" &&
+		strings.TrimSpace(target.Protocol) != "" &&
+		strings.TrimSpace(target.Endpoint) != "" &&
+		strings.TrimSpace(target.ModelID) != ""
 }

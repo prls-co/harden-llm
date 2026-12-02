@@ -9,14 +9,18 @@ import (
 	contractschema "github.com/prls-co/harden-llm/internal/schema"
 )
 
+func providerContractError(code, message string) *retry.ProviderError {
+	return &retry.ProviderError{Err: errors.New(message), Code: code, Category: retry.CategoryOther}
+}
+
 func invalidNativeAnswer() error {
-	return &retry.ProviderError{Err: errors.New("native response conflicts with the accepted answer"), Code: "NATIVE_OUTPUT_INVALID", Category: retry.CategoryOther}
+	return providerContractError("NATIVE_OUTPUT_INVALID", "native response conflicts with the accepted answer")
 }
 
 // PermitsNativeResponse reads the prepared router decision through effect wrappers.
 // Injected executors own their routes and still satisfy the common envelope contract.
 func PermitsNativeResponse(prepared PreparedOperation) bool {
-	route, ok := prepared.Opaque.(interface{ PermitsNativeResponse() bool })
+	route, ok := prepared.Opaque.(NativeResponseRoute)
 	return !ok || route.PermitsNativeResponse()
 }
 
@@ -25,95 +29,125 @@ func HasOneChatChoice(response map[string]any) bool {
 	return len(arrayValue(response["choices"])) == 1
 }
 
-func nativeAnswerMatches(result ProviderResult, protocol string, structured bool) bool {
+func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured bool) bool {
+	protocol, ok := NormalizeNativeProtocol(rawProtocol)
+	if !ok {
+		return false
+	}
 	response := result.NativeResponse
-	finalOnly, hasAggregate := false, false
-	switch protocol {
-	case "responses", "openai.responses":
-		protocol = "openai.responses"
-		if status, present := response["status"]; present && status != "completed" || response["incomplete_details"] != nil || response["error"] != nil {
+	var finalOnly, hasAggregate bool
+	if protocol == ProtocolOpenAIResponses {
+		var acceptedEarly bool
+		response, finalOnly, hasAggregate, acceptedEarly, ok = prepareResponsesAdmission(result, structured)
+		if !ok {
 			return false
 		}
-		if aggregate, present := response["output_text"]; present {
-			text, ok := aggregate.(string)
-			hasAggregate = strings.TrimSpace(text) != ""
-			if !ok || !matchesNativeText(result.Output, text, structured) {
-				return false
-			}
-		}
-		if items, present := response["output"]; !present {
+		if acceptedEarly {
 			return true
-		} else if len(arrayValue(items)) == 0 {
-			return false
 		}
-		for _, raw := range arrayValue(response["output"]) {
-			item := objectValue(raw)
-			switch item["type"] {
-			case "message", nil:
-				if role, ok := item["role"]; ok && role != "assistant" {
-					return false
-				}
-			case "function_call":
-			default:
-				continue
-			}
-			if status, ok := item["status"]; ok && status != "completed" {
-				return false
-			}
-		}
-		finalOnly = result.Search != nil && result.Search.Mode == "native"
-		// The aggregate is checked separately. With multiple messages, the
-		// protocol's selected aggregate need not equal any one item's text.
-		response = map[string]any{"output": response["output"]}
-	case "chat-completions", "openai.chat.completions", "openai-compatible.chat.completions":
-		protocol = "openai.chat.completions"
-		if !HasOneChatChoice(response) {
-			return false
-		}
-		choice := objectValue(arrayValue(response["choices"])[0])
-		message := objectValue(choice["message"])
-		if idx, ok := choice["index"]; ok && !contractschema.EqualJSONValue(idx, 0) {
-			return false
-		}
-		if role, ok := message["role"]; ok && role != "assistant" {
-			return false
-		}
-		if reason, ok := choice["finish_reason"]; ok && reason != "stop" && reason != "tool_calls" {
-			return false
-		}
-	default:
+	} else if !validChatAdmissionEnvelope(response) {
 		return false
 	}
 	output := ExtractNativeOutput(protocol, response, finalOnly)
 	if output.Malformed || output.Refusal || output.Empty {
 		return false
 	}
-	selectedText := output.Text
-	if assistant, ok := output.Value.(AssistantOutput); ok {
-		accepted, ok := asAssistantOutput(result.Output)
-		if !ok || !slices.EqualFunc(accepted.ToolCalls, assistant.ToolCalls, func(a, b AssistantToolCall) bool {
-			if protocol == "openai.chat.completions" {
-				a.ItemID = ""
+	return reconcileNativeOutput(protocol, result.Output, structured, finalOnly, hasAggregate, output)
+}
+
+func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {
+	response := result.NativeResponse
+	status, statusPresent := response["status"]
+	if (statusPresent && status != "completed") || response["incomplete_details"] != nil || response["error"] != nil {
+		return nil, false, false, false, false
+	}
+	if aggregate, present := response["output_text"]; present {
+		text, isStr := aggregate.(string)
+		hasAggregate = strings.TrimSpace(text) != ""
+		if !isStr || !matchesNativeText(result.Output, text, structured) {
+			return nil, false, false, false, false
+		}
+	}
+	items, present := response["output"]
+	if !present {
+		return nil, false, hasAggregate, true, true
+	}
+	outputItems := arrayValue(items)
+	if len(outputItems) == 0 || !validResponsesAdmissionItems(outputItems) {
+		return nil, false, false, false, false
+	}
+	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
+	// The aggregate is checked separately. With multiple messages, the
+	// protocol's selected aggregate need not equal any one item's text.
+	return map[string]any{"output": items}, finalOnly, hasAggregate, false, true
+}
+
+func validResponsesAdmissionItems(items []any) bool {
+	for _, raw := range items {
+		item := objectValue(raw)
+		switch item["type"] {
+		case "message", nil:
+			if role, present := item["role"]; present && role != "assistant" {
+				return false
 			}
-			return a == b
-		}) {
+		case "function_call":
+		default:
+			continue
+		}
+		if status, present := item["status"]; present && status != "completed" {
 			return false
 		}
-		if protocol == "openai.chat.completions" {
+	}
+	return true
+}
+
+func validChatAdmissionEnvelope(response map[string]any) bool {
+	if !HasOneChatChoice(response) {
+		return false
+	}
+	choice := objectValue(arrayValue(response["choices"])[0])
+	message := objectValue(choice["message"])
+	if idx, present := choice["index"]; present && !contractschema.EqualJSONValue(idx, 0) {
+		return false
+	}
+	if role, present := message["role"]; present && role != "assistant" {
+		return false
+	}
+	reason, present := choice["finish_reason"]
+	return !present || reason == "stop" || reason == "tool_calls"
+}
+
+func reconcileNativeOutput(protocol string, acceptedOutput any, structured, finalOnly, hasAggregate bool, output NativeOutput) bool {
+	selectedText := output.Text
+	if assistant, ok := output.Value.(AssistantOutput); ok {
+		accepted, ok := asAssistantOutput(acceptedOutput)
+		if !ok || !equalAssistantToolCalls(protocol, accepted.ToolCalls, assistant.ToolCalls) {
+			return false
+		}
+		if protocol == ProtocolOpenAIChatCompletions {
 			return accepted.Content == assistant.Content
 		}
 		selectedText = assistant.Content
-	} else if accepted, ok := asAssistantOutput(result.Output); ok && len(accepted.ToolCalls) > 0 {
+	} else if accepted, ok := asAssistantOutput(acceptedOutput); ok && len(accepted.ToolCalls) > 0 {
 		return false
 	} else if output.Value != nil {
-		return contractschema.EqualJSONValue(result.Output, output.Value)
+		return contractschema.EqualJSONValue(acceptedOutput, output.Value)
 	}
 	// With multiple ordinary items, a supplied aggregate is the selected text.
 	// Their separate messages can contain material outside that aggregate.
 	if hasAggregate && !finalOnly && output.TextItems > 1 {
 		return true
 	}
-	return matchesNativeText(result.Output, selectedText, structured)
+	return matchesNativeText(acceptedOutput, selectedText, structured)
+}
+
+func equalAssistantToolCalls(protocol string, accepted, extracted []AssistantToolCall) bool {
+	return slices.EqualFunc(accepted, extracted, func(a, b AssistantToolCall) bool {
+		if protocol == ProtocolOpenAIChatCompletions {
+			a.ItemID = ""
+		}
+		return a == b
+	})
 }
 
 func matchesNativeText(output any, text string, structured bool) bool {

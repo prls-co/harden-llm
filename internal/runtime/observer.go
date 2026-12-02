@@ -11,13 +11,13 @@ import (
 // Observer receives bounded execution facts only. Validation, waiting and
 // provider work remain owned by the runtime.
 type Observer interface {
-	StartCall(context.Context, CallObservation) (context.Context, func(CallSummary, error))
-	StartRuntime(context.Context, CallObservation) (context.Context, func(error))
-	StartProvider(context.Context, ExecutionTarget, string) (context.Context, func(bool, error))
-	StartAttempt(context.Context, ExecutionTarget, string, int) (context.Context, func(error))
-	StartRetry(context.Context, ExecutionTarget, string, retry.Classification, time.Duration) (context.Context, func(error))
-	StartValidation(context.Context, Connection, bool) (context.Context, func(error))
-	StartCache(context.Context, string) (context.Context, func(string, error))
+	StartCall(ctx context.Context, obs CallObservation) (context.Context, func(summary CallSummary, err error))
+	StartRuntime(ctx context.Context, obs CallObservation) (context.Context, func(err error))
+	StartProvider(ctx context.Context, target ExecutionTarget, callType string) (context.Context, func(dispatched bool, err error))
+	StartAttempt(ctx context.Context, target ExecutionTarget, callType string, attempt int) (context.Context, func(err error))
+	StartRetry(ctx context.Context, target ExecutionTarget, callType string, classification retry.Classification, delay time.Duration) (context.Context, func(err error))
+	StartValidation(ctx context.Context, connection Connection, repair bool) (context.Context, func(err error))
+	StartCache(ctx context.Context, operation string) (context.Context, func(outcome string, err error))
 }
 
 // NoopObserver can be embedded by observers that only handle selected effects.
@@ -94,20 +94,57 @@ type CallSummary struct {
 
 // Summarize projects one terminal record into payload-free observer facts.
 func Summarize(record CallRecord, started, completed time.Time, err error) CallSummary {
-	status := "succeeded"
+	status := StopReasonSucceeded
 	if err != nil {
 		status = "failed"
 	}
-	return CallSummary{CallID: record.CallID, TraceID: record.TraceID, SelectedTarget: record.SelectedTarget, GenerationTarget: record.GenerationTarget, Status: status, Duration: max(completed.Sub(started), 0), WaitDuration: record.Diagnostics.TotalActualWait, AttemptCount: len(record.Attempts), Cache: record.Cache, Accounting: record.Accounting}
+	return CallSummary{
+		CallID: record.CallID, TraceID: record.TraceID, SelectedTarget: record.SelectedTarget,
+		GenerationTarget: record.GenerationTarget, Status: status, Duration: max(completed.Sub(started), 0),
+		WaitDuration: record.Diagnostics.TotalActualWait, AttemptCount: len(record.Attempts),
+		Cache: record.Cache, Accounting: record.Accounting,
+	}
+}
+
+type attemptObservation struct {
+	attemptContext context.Context
+	finishAttempt  func(error)
+	finishProvider func(bool, error)
 }
 
 func startRuntime(ctx context.Context, observer Observer, target ExecutionTarget, callType string) (context.Context, func(error)) {
 	if observer == nil {
 		return ctx, func(error) {}
 	}
-	return observer.StartRuntime(ctx, CallObservation{
+	runtimeCtx, finish := observer.StartRuntime(ctx, CallObservation{
 		ConnectionID: target.ConnectionID, Provider: target.Provider, ModelID: target.ModelID, CallType: callType,
 	})
+	return runtimeCtx, func(err error) { finish(ObserverError(err)) }
+}
+
+func startAttemptObservation(ctx context.Context, observer Observer, target ExecutionTarget, callType string, number int) (context.Context, attemptObservation) {
+	if observer == nil {
+		return ctx, attemptObservation{
+			attemptContext: ctx,
+			finishAttempt:  func(error) {},
+			finishProvider: func(bool, error) {},
+		}
+	}
+	attemptCtx, finishAttempt := observer.StartAttempt(ctx, target, callType, number)
+	providerCtx, finishProvider := observer.StartProvider(attemptCtx, target, callType)
+	return providerCtx, attemptObservation{
+		attemptContext: attemptCtx,
+		finishAttempt:  func(err error) { finishAttempt(ObserverError(err)) },
+		finishProvider: func(dispatched bool, err error) { finishProvider(dispatched, ObserverError(err)) },
+	}
+}
+
+func startValidation(ctx context.Context, observer Observer, connection Connection, repair bool) func(error) {
+	if observer == nil {
+		return func(error) {}
+	}
+	_, finish := observer.StartValidation(ctx, connection, repair)
+	return func(err error) { finish(ObserverError(err)) }
 }
 
 func startCache(ctx context.Context, observer Observer, action string) (context.Context, func(string, error)) {

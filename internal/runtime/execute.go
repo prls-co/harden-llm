@@ -34,7 +34,7 @@ func Execute(ctx context.Context, executor Executor, call Call, config retry.Con
 	if invocation.Binding.Connection.ID == "" {
 		return record, errors.New("runtime connection ID is required")
 	}
-	if call.CallType == "structured" && call.ValidateStructured == nil {
+	if call.CallType == CallTypeStructured && call.ValidateStructured == nil {
 		return record, errors.New("structured call validator is required")
 	}
 	if config.Random == nil {
@@ -55,7 +55,7 @@ func Execute(ctx context.Context, executor Executor, call Call, config retry.Con
 		// Retries and fresh generation branches share one fallback-search memo.
 		call.SearchMemo = &sync.Map{}
 	}
-	if call.CallType == "structured" && config.Policy.UsesExplicitPlan() {
+	if call.CallType == CallTypeStructured && config.Policy.UsesExplicitPlan() {
 		return executeRecoveryPlan(ctx, executor, call, config, invocation)
 	}
 	return executeOrdinary(ctx, executor, call, config, invocation)
@@ -65,22 +65,22 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 	connection := invocation.Binding.Connection
 	selected := targetFromConnection(connection, call.ModelID)
 	ctx, finishRuntime := startRuntime(ctx, call.Observer, selected, call.CallType)
-	defer func() { finishRuntime(ObserverError(err)) }()
+	defer func() { finishRuntime(err) }()
 	record = newCallRecord(invocation, selected, call.Origin)
 	startedAt := config.Now()
 	record.startTiming(ctx, startedAt)
-	progress := newProgressEmitter(ctx, call, config, &record, startedAt)
+	run := newExecutionRun(ctx, executor, call, config, invocation, &record, startedAt)
 	emitProgress := func(eventType string, attempt int, terminal bool) {
-		progress.emit(ProgressSnapshot{
-			Type: eventType, Stage: stageOriginalGenerate, Branch: "original", ConnectionID: connection.ID,
+		run.progress.emit(ProgressSnapshot{
+			Type: eventType, Stage: StageOriginalGenerate, Branch: BranchOriginal, ConnectionID: connection.ID,
 			ReasoningEffort: call.ReasoningEffort, Attempt: attempt, Terminal: terminal,
 		})
 	}
 	defer func() {
 		record.finishDiagnostics(config, startedAt, err)
-		emitProgress("run.terminal", len(record.Attempts), true)
+		emitProgress(ProgressRunTerminal, len(record.Attempts), true)
 	}()
-	emitProgress("run.started", 0, false)
+	emitProgress(ProgressRunStarted, 0, false)
 	if err := executionContextError(ctx, config.Now()); err != nil {
 		return record, err
 	}
@@ -89,53 +89,43 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 		return record, err
 	}
 	target := targetFromPrepared(connection, prepared)
-	if invocation.Cache.Mode != cachekey.ModeOff {
-		if invocation.Cache.Store == nil {
-			return record, errors.New("runtime cache is required when cache mode is active")
-		}
-		record.Cache.OperationHash, err = cachekey.Hash(prepared.Operation, invocation.Cache.Version)
-		if err != nil {
-			return record, err
-		}
-		if served, err := record.lookupCache(ctx, invocation.Cache.Store, connection, target, call, prepared, config.Now); served || err != nil {
-			return record, err
-		}
+	if err := invocation.Cache.validateStore(); err != nil {
+		return record, err
+	}
+	if err := record.setGenerationHash(prepared.Operation, false); err != nil {
+		return record, err
+	}
+	if served, err := run.lookupCache(connection, target, call, prepared); served || err != nil {
+		return record, err
 	}
 
-	providerAccumulator := accounting.NewProviderAccumulator()
 	for number := 1; ; number++ {
 		if err := executionContextError(ctx, config.Now()); err != nil {
 			return record, err
 		}
-		started := config.Now()
-		result, failure, observation := progress.dispatch(ctx, executor, prepared, call, target, number, func() {
-			emitProgress("run.progress", number, false)
+		emitAttemptProgress := func() { emitProgress(ProgressRunProgress, number, false) }
+		outcome := run.runAttempt(attemptSpec{
+			number:     number,
+			connection: connection,
+			target:     target,
+			call:       call,
+			prepared:   prepared,
+			recordTemplate: AttemptRecord{
+				Number: number, Target: target, Repair: call.Repair != nil,
+				Stage: StageOriginalGenerate, Branch: BranchOriginal, ReasoningEffort: call.ReasoningEffort,
+			},
+			setStageOnRecord:  true,
+			onStreamProgress:  emitAttemptProgress,
+			onAttemptRecorded: emitAttemptProgress,
 		})
-		finished := config.Now().UTC()
-		failure = record.accountAttempt(&providerAccumulator, connection, &result, failure)
-		if failure == nil {
-			failure = admitProviderResult(observation.attemptContext, connection, target, call, &result, prepared)
-		}
-		failure, classification, _ := record.finalizeAttempt(ctx, config, observation, result, failure, number, false)
-
-		attemptRecord := AttemptRecord{
-			Number: number, Target: target, Repair: call.Repair != nil, Stage: stageOriginalGenerate,
-			Branch: "original", ReasoningEffort: call.ReasoningEffort,
-		}
-		attemptRecord.setOutcome(result, classification, started, finished, max(0, config.Now().Sub(started)))
-		record.Attempts = append(record.Attempts, attemptRecord)
-		record.Diagnostics.Stage = attemptRecord.Stage
-		emitProgress("run.progress", number, false)
-		observation.finishAttempt(ObserverError(failure))
-		if failure == nil {
-			record.acceptProviderResult(result, number, target)
-			record.writeCachedResult(ctx, invocation.Cache.Store, call.Observer, result, target, "generation")
+		if outcome.failure == nil {
+			run.completeWithResult(outcome.result, number, target, target, CompletedByGeneration)
 			return record, nil
 		}
-		if number == config.Policy.MaxAttempts || !classification.Retryable {
-			return record, failure
+		if number == config.Policy.MaxAttempts || !outcome.classification.Retryable {
+			return record, outcome.failure
 		}
-		if err := record.waitBeforeRetry(ctx, call, classification, config); err != nil {
+		if err := run.waitBeforeRetry(call, outcome.classification); err != nil {
 			return record, err
 		}
 		if err := executionContextError(ctx, config.Now()); err != nil {
@@ -146,12 +136,12 @@ func executeOrdinary(ctx context.Context, executor Executor, call Call, config r
 
 func newCallRecord(invocation Invocation, target ExecutionTarget, origin Origin) CallRecord {
 	return CallRecord{
-		CallID: invocation.CallID, TraceID: invocation.TraceID, SelectedTarget: target, GenerationTarget: target, Branch: "original",
+		CallID: invocation.CallID, TraceID: invocation.TraceID, SelectedTarget: target, GenerationTarget: target, Branch: BranchOriginal,
 		Origin:       origin,
 		ResultSource: ResultSource{Kind: ResultSourceNone},
 		Accounting:   Accounting{Result: accounting.EmptyLedger(), Provider: accounting.EmptyLedger()},
 		Attempts:     []AttemptRecord{},
-		Cache:        CacheFacts{Mode: invocation.Cache.Mode, Status: "skipped", Version: invocation.Cache.Version},
+		Cache:        CacheFacts{Mode: invocation.Cache.Mode, Status: CacheStatusSkipped, Version: invocation.Cache.Version},
 	}
 }
 
@@ -202,20 +192,14 @@ func executionContextFailure(failure, contextErr error) error {
 }
 
 func inferenceUnconfirmed(failure error) bool {
-	var uncertain interface{ InferenceUnconfirmed() bool }
+	var uncertain UnconfirmedError
 	var provider *retry.ProviderError
 	return (errors.As(failure, &uncertain) && uncertain.InferenceUnconfirmed()) ||
-		(errors.As(failure, &provider) && provider.Code == "execution_unconfirmed")
+		(errors.As(failure, &provider) && provider.Code == ErrCodeExecutionUnconfirmed)
 }
 
 func prepareOperation(ctx context.Context, executor Executor, binding ResolvedConnection, call Call, now func() time.Time) (PreparedOperation, error) {
-	// ProviderCall is a public alias. Keep its fields source-compatible while
-	// keeping credentials for other targets and runtime callbacks out of the effect.
-	call.Connections = nil
-	call.Observer = nil
-	call.Progress = nil
-	call.ValidateStructured = nil
-	prepared, err := executor.Prepare(ctx, binding.Connection, binding.Credential, call)
+	prepared, err := executor.Prepare(ctx, binding.Connection, binding.Credential, call.forExecutor())
 	if stopped := executionContextError(ctx, now()); stopped != nil {
 		return PreparedOperation{}, executionContextFailure(err, stopped)
 	}
@@ -238,6 +222,7 @@ func executionContextError(ctx context.Context, now time.Time) error {
 	}
 	return nil
 }
+
 func normalizedLedger(ledger Ledger) Ledger {
 	if ledger.Usage.Status == "" {
 		ledger.Usage = accounting.UnavailableUsage()
@@ -261,11 +246,16 @@ func validateLedger(ledger Ledger) error {
 func acceptedOutput(output any, structured bool) bool {
 	switch typed := output.(type) {
 	case AssistantOutput, *AssistantOutput:
-		a, ok := asAssistantOutput(output)
-		if structured || !ok || len(a.ToolCalls) > maxAssistantCalls || (len(a.ToolCalls) == 0 && strings.TrimSpace(a.Content) == "") {
+		if structured {
 			return false
 		}
-		for _, call := range a.ToolCalls {
+		assistant, ok := asAssistantOutput(output)
+		hasCalls := len(assistant.ToolCalls) > 0
+		hasContent := strings.TrimSpace(assistant.Content) != ""
+		if !ok || len(assistant.ToolCalls) > MaxAssistantCalls || (!hasCalls && !hasContent) {
+			return false
+		}
+		for _, call := range assistant.ToolCalls {
 			if !validAssistantCall(call) {
 				return false
 			}
@@ -279,7 +269,7 @@ func acceptedOutput(output any, structured bool) bool {
 }
 
 func accountingProviderError() *retry.ProviderError {
-	return &retry.ProviderError{Err: errors.New("provider accounting is invalid"), Code: "ACCOUNTING_INVALID", Category: retry.CategoryOther}
+	return providerContractError("ACCOUNTING_INVALID", "provider accounting is invalid")
 }
 
 func combineAccountingFailure(existing error) error {

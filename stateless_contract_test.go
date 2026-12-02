@@ -106,12 +106,121 @@ func (c *contractCache) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+type contractParseErrors []error
+
+func (e contractParseErrors) Error() string   { return "provider parse error" }
+func (e contractParseErrors) Unwrap() []error { return []error(e) }
+
 func TestStatelessContract(t *testing.T) {
 	// This construction guard fails before any dispatch in the pre-injection
 	// implementation; none of these tests can reach a public provider.
 	if _, err := hardenllm.New(coreContractOptions(nil)); err == nil {
 		t.Fatal("stateless core must reject a missing executor instead of constructing a concrete provider")
 	}
+	t.Run("parse_error_with_slice_wrapper", func(t *testing.T) {
+		cause := &hardenllm.ProviderError{Category: "parse_error", RawResponse: "partial"}
+		executor := &contractExecutor{execute: func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+			return hardenllm.ProviderResult{ProviderDispatched: true}, contractParseErrors{cause}
+		}}
+		client, err := hardenllm.New(coreContractOptions(executor))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.Call(t.Context(), coreContractRequest())
+		if !errors.Is(err, cause) || len(got.Attempts) != 1 || executor.calls != 1 || got.Output != nil {
+			t.Fatalf("err=%v attempts=%d calls=%d output=%v", err, len(got.Attempts), executor.calls, got.Output)
+		}
+	})
+	t.Run("missing_cache_store", func(t *testing.T) {
+		for _, tc := range []struct {
+			name              string
+			planned, canceled bool
+			preparations      int
+		}{
+			{"ordinary_active", false, false, 1}, {"ordinary_canceled", false, true, 0},
+			{"planned_active", true, false, 0}, {"planned_canceled", true, true, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				preparations := 0
+				executor := &contractExecutor{prepare: func(hardenllm.ProviderConnection, hardenllm.ProviderCredential, hardenllm.ProviderCall) {
+					preparations++
+				}}
+				client, err := hardenllm.New(coreContractOptions(executor))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := coreContractRequest()
+				events := make(chan hardenllm.ProgressEvent, 8)
+				req.CacheMode, req.Progress = hardenllm.CacheModeCache, events
+				if tc.planned {
+					req.CallType = hardenllm.CallTypeStructured
+					req.Schema = json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)
+					req.RecoveryPolicy = hardenllm.DefaultStructuredRecoveryPolicy()
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.canceled {
+					cancel()
+				}
+				got, err := client.Call(ctx, req)
+				if tc.canceled {
+					if !errors.Is(err, context.Canceled) {
+						t.Errorf("expected cancellation, got %v", err)
+					}
+				} else if err == nil || err.Error() != "runtime cache is required when cache mode is active" {
+					t.Errorf("unexpected cache preflight error: %v", err)
+				}
+				if got.CallID == "" || got.TraceID == "" || len(got.Attempts) != 0 || executor.calls != 0 || preparations != tc.preparations {
+					t.Errorf("call=%q trace=%q attempts=%d dispatches=%d preparations=%d", got.CallID, got.TraceID, len(got.Attempts), executor.calls, preparations)
+				}
+				var types, want []string
+				for len(events) > 0 {
+					event := <-events
+					if event.CallID != got.CallID || event.TraceID != got.TraceID {
+						t.Errorf("event IDs differ from result: %+v", event)
+					}
+					types = append(types, event.Type)
+				}
+				if !tc.planned {
+					want = []string{"run.started", "run.terminal"}
+				}
+				if !reflect.DeepEqual(types, want) {
+					t.Errorf("event types = %v, want %v", types, want)
+				}
+			})
+		}
+	})
+	t.Run("assistant_output_type", func(t *testing.T) {
+		answer := hardenllm.AssistantOutput{Content: "answer", ToolCalls: []hardenllm.AssistantToolCall{{
+			ID: "call_1", Type: "function", Function: hardenllm.FunctionCall{Name: "lookup", Arguments: "{}"},
+		}}}
+		for _, tc := range []struct {
+			name   string
+			output any
+		}{{"pointer", &answer}, {"value", answer}} {
+			t.Run(tc.name, func(t *testing.T) {
+				executor := &contractExecutor{execute: func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+					return hardenllm.ProviderResult{Output: tc.output, ProviderDispatched: true}, nil
+				}}
+				opts := coreContractOptions(executor)
+				opts.Cache = &contractCache{records: make(map[string]hardenllm.CacheRecord)}
+				client, err := hardenllm.New(opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := coreContractRequest()
+				req.CacheMode = hardenllm.CacheModeCache
+				fresh, err := client.Call(t.Context(), req)
+				if err != nil || !fresh.Cache.Written || !reflect.DeepEqual(fresh.Output, tc.output) {
+					t.Errorf("fresh output=%#v (%T), written=%t err=%v", fresh.Output, fresh.Output, fresh.Cache.Written, err)
+				}
+				replay, err := client.Call(t.Context(), req)
+				if err != nil || !replay.Cache.Served || !reflect.DeepEqual(replay.Output, answer) || executor.calls != 1 {
+					t.Errorf("replay output=%#v (%T), served=%t calls=%d err=%v", replay.Output, replay.Output, replay.Cache.Served, executor.calls, err)
+				}
+			})
+		}
+	})
 	t.Run("core has only injected effects", func(t *testing.T) {
 		want := map[string]bool{"Connections": true, "DefaultConnection": true, "Executor": true, "DiscoverModels": true, "Observer": true, "Cache": true}
 		options := reflect.TypeFor[hardenllm.Options]()

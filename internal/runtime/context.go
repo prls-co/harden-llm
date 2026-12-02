@@ -1,5 +1,7 @@
 package runtime
 
+import "maps"
+
 type ObservabilityContext struct {
 	TaskID         string            `json:"taskId,omitempty"`
 	TaskSlug       string            `json:"taskSlug,omitempty"`
@@ -33,10 +35,10 @@ func MergeObservabilityContext(defaults, request ObservabilityContext) Observabi
 	return result
 }
 
-func MetricLabels(context ObservabilityContext) map[string]string {
+func MetricLabels(obsCtx ObservabilityContext) map[string]string {
 	labels := make(map[string]string, 1)
-	if context.Environment != "" {
-		labels["environment"] = context.Environment
+	if obsCtx.Environment != "" {
+		labels["environment"] = obsCtx.Environment
 	}
 	return labels
 }
@@ -52,11 +54,7 @@ func mergeStringMap(base, override map[string]string) map[string]string {
 		return nil
 	}
 	result := make(map[string]string, len(base)+len(override))
-	for key, value := range base {
-		result[key] = value
-	}
-	for key, value := range override {
-		result[key] = value
-	}
+	maps.Copy(result, base)
+	maps.Copy(result, override)
 	return result
 }

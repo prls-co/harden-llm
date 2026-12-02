@@ -22,9 +22,23 @@ func TestDiagnosticsMillisecondRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var wire map[string]any
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		caches, _ := wire["branchCaches"].([]any)
+		firstCache, _ := caches[0].(map[string]any)
+		if firstCache["branch"] != "original" || firstCache["generationTarget"] == nil || firstCache["cache"] == nil {
+			t.Fatalf("branchCaches wire keys must be camelCase: %s", encoded)
+		}
 		var after Diagnostics
 		if err := json.Unmarshal(encoded, &after); err != nil || !reflect.DeepEqual(before, after) {
 			t.Fatalf("round-trip diagnostics=%#v want=%#v error=%v", after, before, err)
 		}
+	}
+
+	var nilConfig *ConfigurationError
+	if nilConfig.Error() == "" || nilConfig.Unwrap() != nil || (&ConfigurationError{}).Error() == "" {
+		t.Fatal("nil or empty ConfigurationError must remain safe to format")
 	}
 }

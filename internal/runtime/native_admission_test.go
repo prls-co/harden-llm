@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -48,6 +49,7 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		{name: "incomplete details", output: "answer", native: map[string]any{"status": "completed", "incomplete_details": map[string]any{"reason": "max_output_tokens"}}, reject: true},
 		{name: "typed assistant missing calls in native message", output: assistant, native: map[string]any{"output": []any{message("answer", "")}}, reject: true},
 		{name: "content only typed assistant", output: AssistantOutput{Content: "answer"}, native: map[string]any{"output": []any{message("answer", "")}}},
+		{name: "pointer typed assistant retains its type", output: &AssistantOutput{Content: "answer"}, native: map[string]any{"output": []any{message("answer", "")}}},
 		{name: "parsed aliases conflict", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured, "json": false}}}}}, reject: true},
 		{name: "explicit null message discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": nil, "content": []any{map[string]any{"text": "answer"}}}}}, reject: true},
 		{name: "explicit null part discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": nil, "text": "answer"}}}}}, reject: true},
@@ -81,10 +83,10 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := Call{CallType: "text", ModelID: "fixture"}
+			call := Call{CallType: CallTypeText, ModelID: "fixture"}
 			policy := retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}}
 			if tc.structured {
-				call.CallType = "structured"
+				call.CallType = CallTypeStructured
 				call.ValidateStructured = func(any) error { return nil }
 			}
 			cache := &singleEntryCache{}
@@ -106,7 +108,7 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 					t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
 				}
 				cache.hash, cache.version, cache.found = fresh.Cache.OperationHash, fresh.Cache.Version, true
-				cache.record = CachedResult{ProviderResult: result, GenerationTarget: fresh.GenerationTarget, Producer: fresh.GenerationTarget, CompletedBy: "generation"}
+				cache.record = CachedResult{ProviderResult: result, GenerationTarget: fresh.GenerationTarget, Producer: fresh.GenerationTarget, CompletedBy: CompletedByGeneration}
 				got, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
 				if !errors.Is(err, ErrCacheIntegrity) || cache.writes != 0 || got.Output != nil || got.Cache.Served {
 					t.Fatalf("cached rejected result=%v err=%v", got.Output, err)
@@ -116,12 +118,21 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 			if err != nil || cache.writes != 1 || fresh.AssistantText != tc.text {
 				t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
 			}
-			cache.found = true
+			if reflect.TypeOf(fresh.Output) != reflect.TypeOf(tc.output) {
+				t.Fatalf("fresh output type = %T, want %T", fresh.Output, tc.output)
+			}
+			cache.enableReplay()
 			replay, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
 			if err != nil || !replay.Cache.Served || replay.AssistantText != tc.text {
 				t.Fatalf("replay=%#v err=%v", replay, err)
 			}
 		})
+	}
+	if out := ExtractNativeOutput("responses", map[string]any{"output_text": "ok"}, false); out.Malformed || out.Text != "ok" {
+		t.Fatalf("shorthand responses protocol rejected by ExtractNativeOutput: %+v", out)
+	}
+	if out := ExtractNativeOutput("chat-completions", map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}}}}, false); out.Malformed || out.Text != "ok" {
+		t.Fatalf("shorthand chat-completions protocol rejected by ExtractNativeOutput: %+v", out)
 	}
 }
 
@@ -184,7 +195,7 @@ func TestNativeAdmissionOnRerunAndRepair(t *testing.T) {
 			if err != nil || fresh.NativeResponse == nil || cache.writes != 1 {
 				t.Fatalf("fresh native=%v, writes=%d, err=%v", fresh.NativeResponse, cache.writes, err)
 			}
-			cache.found = true
+			cache.enableReplay()
 			for _, readable := range []bool{true, false} {
 				model := nativeModel
 				if !readable {
@@ -192,10 +203,24 @@ func TestNativeAdmissionOnRerunAndRepair(t *testing.T) {
 				}
 				reader := branchRouteExecutor{newScriptedExecutor(t, "fixture", first), model}
 				hit, err := Execute(t.Context(), reader, call, config, invocation)
-				if reader.executes != 1 || cache.writes != 1 || (readable && (err != nil || !hit.Cache.Served || hit.NativeResponse == nil)) || (!readable && (!errors.Is(err, ErrCacheIntegrity) || hit.Cache.Served || hit.Output != nil)) {
-					t.Fatalf("readable=%v hit=%v error=%v", readable, hit.Cache, err)
-				}
+				assertRerunCacheReplay(t, readable, reader.executes, cache.writes, hit, err)
 			}
 		})
+	}
+}
+
+func assertRerunCacheReplay(t *testing.T, readable bool, dispatches, writes int, hit CallRecord, err error) {
+	t.Helper()
+	if dispatches != 1 || writes != 1 {
+		t.Fatalf("readable=%v dispatches=%d writes=%d, want 1/1", readable, dispatches, writes)
+	}
+	if readable {
+		if err != nil || !hit.Cache.Served || hit.NativeResponse == nil {
+			t.Fatalf("readable rerun hit failed: served=%v native=%v err=%v", hit.Cache.Served, hit.NativeResponse, err)
+		}
+		return
+	}
+	if !errors.Is(err, ErrCacheIntegrity) || hit.Cache.Served || hit.Output != nil {
+		t.Fatalf("ineligible rerun hit was not rejected: served=%v output=%v err=%v", hit.Cache.Served, hit.Output, err)
 	}
 }
