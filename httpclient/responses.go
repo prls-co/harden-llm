@@ -61,24 +61,6 @@ type ResponseSummaryPart struct {
 	Text string `json:"text"`
 }
 
-// UnmarshalJSON reads the two case-sensitive wire fields. Other spellings are
-// provider extensions and may contain values of any JSON type.
-func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if raw, ok := fields["type"]; ok {
-		if err := json.Unmarshal(raw, &part.Type); err != nil {
-			return err
-		}
-	}
-	if raw, ok := fields["text"]; ok {
-		return json.Unmarshal(raw, &part.Text)
-	}
-	return nil
-}
-
 type ResponseOutputItem struct {
 	Summary []ResponseSummaryPart   `json:"summary,omitempty"`
 	ID      string                  `json:"id"`
@@ -109,6 +91,84 @@ type ResponseAnnotation struct {
 	EndIndex   int    `json:"end_index"`
 	URL        string `json:"url"`
 	Title      string `json:"title"`
+}
+
+// OpenAPI fields are case-sensitive. A case variant can be an opaque extension
+// of an unrelated type. Decode only exact keys into their typed destinations.
+type responseFields map[string]json.RawMessage
+
+func (fields responseFields) decode(destinations map[string]any) error {
+	for key, dst := range destinations {
+		if raw, ok := fields[key]; ok {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func decodeResponseObject(data []byte, destinations map[string]any) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	return fields.decode(destinations)
+}
+
+func (out *ResponsesOutput) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"model": &out.Model, "output_text": &out.OutputText, "harden": &out.Harden, "output": &out.Output,
+	})
+}
+
+func (item *ResponseOutputItem) UnmarshalJSON(data []byte) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	var decoded ResponseOutputItem
+	if err := fields.decode(map[string]any{"type": &decoded.Type, "id": &decoded.ID, "status": &decoded.Status}); err != nil {
+		return err
+	}
+	var err error
+	switch decoded.Type {
+	case "reasoning":
+		err = fields.decode(map[string]any{"summary": &decoded.Summary})
+	case "message":
+		err = fields.decode(map[string]any{"content": &decoded.Content})
+	case "web_search_call":
+		err = fields.decode(map[string]any{"action": &decoded.Action})
+	}
+	if err == nil {
+		*item = decoded
+	}
+	return err
+}
+
+func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{"type": &part.Type, "text": &part.Text})
+}
+
+func (content *ResponseOutputContent) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{"type": &content.Type, "text": &content.Text, "annotations": &content.Annotations})
+}
+
+func (action *ResponseSearchAction) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"type": &action.Type, "query": &action.Query, "url": &action.URL, "pattern": &action.Pattern, "sources": &action.Sources,
+	})
+}
+
+func (source *ResponseSearchSource) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{"type": &source.Type, "url": &source.URL})
+}
+
+func (annotation *ResponseAnnotation) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"type": &annotation.Type, "start_index": &annotation.StartIndex, "end_index": &annotation.EndIndex,
+		"url": &annotation.URL, "title": &annotation.Title,
+	})
 }
 
 // ResponsesFailure preserves the authoritative terminal error and optional

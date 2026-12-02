@@ -158,6 +158,7 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		{"omitted summary", []string{`{"type":"reasoning"}`}, false},
 		{"optional summary fields", []string{`{"type":"reasoning","summary":[{"text":"why"},{"type":"summary_text"},{"vendor":"keep"}]}`}, false},
 		{"case-sensitive summary extensions", []string{`{"type":"reasoning","summary":[{"text":"why","Type":42,"TEXT":false}]}`}, false},
+		{"opaque item content and case variants", []string{`{"type":"reasoning","Summary":42}`, `{"type":"future_item","content":[{"text":7}],"action":"vendor"}`}, false},
 		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
 		{"with extension", []string{reasoning, opaque}, false},
 		{"existing message", []string{reasoning, message}, true},
