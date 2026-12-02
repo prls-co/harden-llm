@@ -992,6 +992,7 @@ Start each phase Pending. Write implementation receipts in section 11 or a scrat
 | 98.1–3 | The receipt publisher attaches an exact blob with `git notes add -C`; a JSON fixture without a final newline survived a notes merge byte for byte. The plan combines current scheduling tests with the `48ef14c` manifest for a reproducible RED. Each frontend build is exercised independently. Dropping either ordering edge fails the corresponding subtest, dropping both fails both, and the full manifest passes. The test name uses the repository’s generic frontend terminology so the existing backend boundary check also passes. |
 | 99.1–2 | Under `core.autocrlf=input`, default hashing normalized the CRLF JSON fixture. The publisher disables filters and preserves its original bytes, including an absent final newline. P03.S03 identifies the reversed start order and both failing one-slot subtests. |
 | 100.1 | The retained output for the `48ef14c` manifest shows both Go test groups passing and both frontend subtests failing. P03.S03 attributes those observations to that manifest and identifies the separate benchmark and shell baselines. |
+| 101.1 | The P03.S03 replay block reconstructs the unrelated GET against the old `3b63dbc` CLI fixture and runs the current interval assertion against the `84d8215` benchmark. It independently checks exit 1 and the expected missing-bearer, frontend-order and 30-versus-65 ms signatures. The current checkout executes the same Node selections for GREEN. |
 
 ### 11.2 Historical compatibility receipt
 

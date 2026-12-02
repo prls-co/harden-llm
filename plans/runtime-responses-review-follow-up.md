@@ -312,7 +312,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Requirement link: REQ-008
   - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
-  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and run `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` against the §9 isolated historical manifest and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and, for EVAL-006, execute the complete historical subshell in §9 whose final command is `check_gate_status`
+  - Command/procedure: Use the P03.S03 replay block in §9 for `node --test scripts/test/run_progress_test.mjs`, `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`. For EVAL-006 execute the separate historical subshell in §9 whose final command is `check_gate_status`.
   - Expected result: Before CLI fixture isolation, the unrelated request fails the fixture assertion. With the current scheduling test and the `48ef14c` manifest, the Go ordering, focused selection and invalid-edge checks pass. Both `frontend-ui-package` and `frontend-deterministic` fail because contracts start first. Against the `84d8215` benchmark implementation, the interval assertion sees 30 ms instead of 65 ms. Against the `939236e` Bash helpers, EVAL-006 sees two zero statuses and exits 1.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
@@ -439,16 +439,45 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
-For the frontend-order RED in P03.S03, put the current runner and regression in a temporary directory with only the manifest replaced by the version from `48ef14c`. Run from the repository root. Expect both `frontend-ui-package` and `frontend-deterministic` subtests to fail on their event-order assertion, with Node status 1. Each subtest makes one build compete with the ready contracts for the next slot. For GREEN, run the identical Node command from the repository root against the current manifest. Both subtests pass.
+For P03.S03, run this block from the repository root. It combines the current regressions with the specific unfixed source they exercise. The CLI fixture comes from `3b63dbc`; insert one GET with a bounded signal before its credential checks. The original request handler sees missing authorization and expects its synthetic bearer. The runner uses the `48ef14c` manifest, where Go selection already passes and each frontend ordering edge fails. The benchmark uses the current interval assertion with only its implementation taken from `84d8215`. Each Node command must exit 1; the complete block exits 0 after matching all three failure signatures. The printed directory contains the three logs. For GREEN execute the same Node commands from the current checkout as listed in P03.S04.
 
 ```bash
 (
   set -euo pipefail
-  scratch_order=$(mktemp -d)
-  git archive HEAD scripts test | tar -x -C "$scratch_order"
-  git show 48ef14c:test/test-tiers.json > "$scratch_order/test/test-tiers.json"
-  cd "$scratch_order"
-  node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs
+  scratch_red=$(mktemp -d)
+  printf 'P03 RED evidence directory %s\n' "$scratch_red"
+  git archive HEAD scripts test frontend/packages/harden_llm_ui/assets/js | tar -x -C "$scratch_red"
+  git show 48ef14c:test/test-tiers.json > "$scratch_red/test/test-tiers.json"
+  git show 84d8215:scripts/benchmark-test-feedback.mjs > "$scratch_red/scripts/benchmark-test-feedback.mjs"
+  git show 3b63dbc:scripts/test/run_progress_test.mjs > "$scratch_red/scripts/test/run_progress_test.mjs"
+  cd "$scratch_red"
+
+  python3 - <<'PY'
+from pathlib import Path
+path = Path("scripts/test/run_progress_test.mjs")
+source = path.read_text()
+anchor = "  const execute = (environment, args) =>"
+assert source.count(anchor) == 1
+stimulus = '  await fetch(new URL("/", endpoint), { signal: AbortSignal.timeout(2_000) });\n'
+path.write_text(source.replace(anchor, stimulus + anchor))
+PY
+
+  expect_red() {
+    local log=$1 status=0
+    shift
+    "$@" > "$log" 2>&1 || status=$?
+    cat "$log"
+    test "$status" -eq 1
+  }
+
+  expect_red cli.log node --test scripts/test/run_progress_test.mjs
+  grep -Fq '+ undefined' cli.log
+  grep -Fq 'Bearer fixture-api-token' cli.log
+  expect_red ordering.log node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs
+  grep -Eq 'not ok [0-9]+ - frontend-ui-package' ordering.log
+  grep -Eq 'not ok [0-9]+ - frontend-deterministic' ordering.log
+  expect_red interval.log node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs
+  grep -Fq '30 !== 65' interval.log
 )
 ```
 
