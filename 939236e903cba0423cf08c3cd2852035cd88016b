@@ -1,0 +1,138 @@
+{
+  "verifiedAt": "2026-12-02T20:10:04.792345+00:00",
+  "branch": "fix/runtime-responses-closeout",
+  "localHead": "939236e903cba0423cf08c3cd2852035cd88016b",
+  "remoteHead": "939236e903cba0423cf08c3cd2852035cd88016b",
+  "hostedHead": "939236e903cba0423cf08c3cd2852035cd88016b",
+  "hostedRun": "https://github.com/prls-co/harden-llm/actions/runs/46959246965",
+  "fastJob": "https://github.com/prls-co/harden-llm/actions/runs/46959246965/job/143742370052",
+  "suite": "fast",
+  "localLog": "tmp/test-feedback/runtime-closeout/p06-939236e.log",
+  "localAndHostedReports": [
+    {
+      "path": "tmp/test-feedback/runner-1796242161226-3586319-83a62fa9aafcbf5d.json",
+      "sha256": "d35f8eb05bcde96b415df74737561336cf218b73169f6bec04d5a43f41484127",
+      "manifestSha256": "4e85ca1bb199656cfd64c519bd8983f208c238be4c488eb67aa81222b94e0c8e",
+      "seed": 104729,
+      "tasks": {
+        "go-static": 11056,
+        "runner-contracts": 131284,
+        "go-unit": 26169,
+        "go-parity": 15562,
+        "go-api": 33078,
+        "go-observability": 22851,
+        "frontend-ui-package": 96607,
+        "frontend-deterministic": 229181,
+        "client-core": 549,
+        "run-progress-client": 1310
+      }
+    },
+    {
+      "path": "tmp/test-feedback/runtime-closeout/hosted-939236e/runner-1796242101119-2588-0962e8d906fef91a.json",
+      "sha256": "c4d6076c15a30ae47178d4b8065811c03195a29f11bf5d2a7afa9214e8570ef3",
+      "manifestSha256": "4e85ca1bb199656cfd64c519bd8983f208c238be4c488eb67aa81222b94e0c8e",
+      "seed": 104729,
+      "tasks": {
+        "go-static": 86319,
+        "runner-contracts": 43554,
+        "go-unit": 102464,
+        "go-parity": 10078,
+        "go-api": 17795,
+        "go-observability": 14995,
+        "frontend-ui-package": 122882,
+        "frontend-deterministic": 177662,
+        "client-core": 443,
+        "run-progress-client": 547
+      }
+    }
+  ],
+  "focusedPackages": 4,
+  "racePackages": 2,
+  "controllerTests": 42,
+  "format": "pass",
+  "lint": "pass",
+  "diffCheck": "pass",
+  "worktree": "clean",
+  "history": {
+    "fixtureOrder": [
+      "aggregate",
+      "valid",
+      "conflict"
+    ],
+    "writerFileSha256": {
+      "old-write": [
+        "e705dfc87bb6718363a6adad6b818ba18426a6f6ef888614825f6e5b10c4e4d1",
+        "1fd530f5973ae3ee22e25ce913166358419fc88b56754d5e7ae9774d9b17c755",
+        "adbb0619d8ab1d34e1b2c246d885ce9d47cf8de48bc94ad32f2bcb9eda21e649"
+      ],
+      "candidate-write": [
+        "15cb03b3324da347e2ddcfbcb5213655b81d8514e073331a45c5dadf56f465e9",
+        "108731d65e979cf78856d66d350a88c189ad20bfc6094021b3a687ca2d7e2b23",
+        "ec530375fb440cfd875f6da24f468013c30e8bada2095b8a868b6c877ff15958"
+      ]
+    },
+    "readers": {
+      "base-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "e705dfc87bb6718363a6adad6b818ba18426a6f6ef888614825f6e5b10c4e4d1"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "1fd530f5973ae3ee22e25ce913166358419fc88b56754d5e7ae9774d9b17c755"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "adbb0619d8ab1d34e1b2c246d885ce9d47cf8de48bc94ad32f2bcb9eda21e649"
+        }
+      ],
+      "candidate-read": [
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "e705dfc87bb6718363a6adad6b818ba18426a6f6ef888614825f6e5b10c4e4d1"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "1fd530f5973ae3ee22e25ce913166358419fc88b56754d5e7ae9774d9b17c755"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "adbb0619d8ab1d34e1b2c246d885ce9d47cf8de48bc94ad32f2bcb9eda21e649"
+        }
+      ],
+      "rollback-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "15cb03b3324da347e2ddcfbcb5213655b81d8514e073331a45c5dadf56f465e9"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "108731d65e979cf78856d66d350a88c189ad20bfc6094021b3a687ca2d7e2b23"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "ec530375fb440cfd875f6da24f468013c30e8bada2095b8a868b6c877ff15958"
+        }
+      ]
+    }
+  },
+  "scope": "feature-branch qualification"
+}
