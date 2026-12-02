@@ -68,7 +68,12 @@ func checkResponsesReplay(t *testing.T, body, wire, wantAggregate, wantDeltas st
 		return w
 	}
 	var buffered replayResponse
-	if err := json.Unmarshal(read(body).Body.Bytes(), &buffered); err != nil || buffered.Text != wantAggregate {
+	bufferedBytes := read(body).Body.Bytes()
+	var typed httpclient.ResponsesOutput
+	if err := json.Unmarshal(bufferedBytes, &typed); err != nil || typed.OutputText != wantAggregate {
+		t.Fatalf("typed Responses output=%q err=%v", typed.OutputText, err)
+	}
+	if err := json.Unmarshal(bufferedBytes, &buffered); err != nil || buffered.Text != wantAggregate {
 		t.Fatalf("buffered aggregate=%q err=%v", buffered.Text, err)
 	}
 	stream := read(strings.TrimSuffix(body, "}") + `,"stream":true}`)
@@ -108,12 +113,39 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 	const reasoning = `{"type":"reasoning","id":"rs_1","summary":[],"extension":"keep"}`
 	const opaque = `{"type":"future_item","vendor":true}`
 	const message = `{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`
+	const unsolicited = `{"type":"web_search_call","status":"completed"}`
+	t.Run("structured malformed reasoning summary", func(t *testing.T) {
+		const structured = `{"model":"fixture","input":"hello","text":{"format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output_text":"{ \"n\": 1 }","output":[{"type":"reasoning","summary":"bad"}]}`
+		checkNativeAggregateRejected(t, structured, wire)
+	})
+	t.Run("unsolicited search without a message", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "]}"
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("unsolicited search with a message", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "," + message + "]}"
+		fresh, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+		var output []httpclient.ResponseOutputItem
+		for _, raw := range buffered.Items {
+			var item httpclient.ResponseOutputItem
+			if err := json.Unmarshal(raw, &item); err != nil {
+				t.Fatal(err)
+			}
+			output = append(output, item)
+		}
+		if len(fresh.NativeResponse["output"].([]any)) != 2 || len(output) != 2 || output[0].Type != "reasoning" || output[1].Type != "message" || output[1].ID != "msg_original" {
+			t.Fatalf("native=%v delivered=%s", fresh.NativeResponse, buffered.Items)
+		}
+	})
 	for _, tc := range []struct {
 		name     string
 		items    []string
 		existing bool
 	}{
 		{"reasoning", []string{reasoning}, false},
+		{"omitted summary", []string{`{"type":"reasoning"}`}, false},
+		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
 		{"with extension", []string{reasoning, opaque}, false},
 		{"existing message", []string{reasoning, message}, true},
 	} {
@@ -157,6 +189,16 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 				t.Fatalf("projected assistant message=%s", buffered.Items[messageIndex])
 			}
 		})
+	}
+}
+
+func checkNativeAggregateRejected(t *testing.T, body, wire string) {
+	t.Helper()
+	gate, _, cache, calls := searchGateway(t, "responses", []byte(wire))
+	rec := postOrdinary(gate, "/v1/responses", body)
+	var failure struct{ Error struct{ Code string } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || rec.Code != 502 || failure.Error.Code != "NATIVE_OUTPUT_INVALID" || calls.Load() != 1 || cache.writes != 0 {
+		t.Fatalf("HTTP=%d code=%q calls=%d writes=%d err=%v", rec.Code, failure.Error.Code, calls.Load(), cache.writes, err)
 	}
 }
 

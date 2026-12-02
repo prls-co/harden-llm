@@ -64,16 +64,42 @@ func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured b
 // top-level aggregate as the only answer available for message projection.
 func responsesMetadataOnly(items []any) bool {
 	for _, raw := range items {
-		kind := stringValue(objectValue(raw)["type"])
+		item := objectValue(raw)
+		kind := stringValue(item["type"])
 		switch kind {
 		case "message", "function_call", "web_search_call", "refusal":
 			return false
+		case "reasoning":
+			if !validReasoningSummary(item) {
+				return false
+			}
 		}
-		if strings.TrimSpace(kind) == "" {
+		if strings.TrimSpace(kind) == "" || !hasOptionalStrings(item, "id", "status") {
 			return false
 		}
 	}
 	return len(items) > 0
+}
+
+func validReasoningSummary(item map[string]any) bool {
+	raw, present := item["summary"]
+	if !present {
+		return true
+	}
+	parts, ok := raw.([]any)
+	if !ok {
+		return false
+	}
+	for _, rawPart := range parts {
+		part := objectValue(rawPart)
+		if strings.TrimSpace(stringValue(part["type"])) == "" || !hasOptionalStrings(part, "text") {
+			return false
+		}
+		if part["type"] == "summary_text" && !isString(part["text"]) {
+			return false
+		}
+	}
+	return true
 }
 
 func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {
@@ -93,33 +119,43 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 	if !present {
 		return nil, false, hasAggregate, true, true
 	}
-	outputItems := arrayValue(items)
-	if len(outputItems) == 0 || ValidateResponsesAdmissionItems(outputItems) != nil {
+	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
+	if len(arrayValue(items)) == 0 || ValidateResponsesAdmissionItems(response, finalOnly) != nil {
 		return nil, false, false, false, false
 	}
-	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
 	// The aggregate is checked separately. With multiple messages, the
 	// protocol's selected aggregate need not equal any one item's text.
 	return map[string]any{"output": items}, finalOnly, hasAggregate, false, true
 }
 
-// ValidateResponsesAdmissionItems checks message roles and completion at both
-// boundaries: original provider items before pruning and retained cache items.
-func ValidateResponsesAdmissionItems(items []any) error {
-	for _, raw := range items {
+// ValidateResponsesAdmissionItems checks the original provider envelope before
+// pruning and the retained envelope when admitting a fresh or cached result.
+func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool) error {
+	var hasAnswerItem, hasSearchCall bool
+	for _, raw := range arrayValue(response["output"]) {
 		item := objectValue(raw)
 		switch item["type"] {
 		case "message", nil:
+			hasAnswerItem = true
 			if role, present := item["role"]; present && role != "assistant" {
 				return invalidNativeAnswer()
 			}
 		case "function_call":
+			hasAnswerItem = true
+		case "web_search_call":
+			hasSearchCall = true
+			continue
 		default:
 			continue
 		}
 		if status, present := item["status"]; present && status != "completed" {
 			return invalidNativeAnswer()
 		}
+	}
+	// Removing an unsolicited search call must not make an ordinary aggregate
+	// eligible for message projection when no answer-bearing item was supplied.
+	if !nativeSearch && hasSearchCall && !hasAnswerItem && strings.TrimSpace(stringValue(response["output_text"])) != "" {
+		return invalidNativeAnswer()
 	}
 	return nil
 }

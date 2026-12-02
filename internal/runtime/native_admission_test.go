@@ -31,6 +31,9 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		return map[string]any{"output_text": "answer", "output": items}
 	}
 	reasoning := map[string]any{"type": "reasoning"}
+	structuredSummary := func(summary any) map[string]any {
+		return map[string]any{"output_text": structuredText, "output": []any{map[string]any{"type": "reasoning", "summary": summary}}}
+	}
 	for _, tc := range []struct {
 		name       string
 		output     any
@@ -42,6 +45,12 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		reject     bool
 	}{
 		{name: "verified aggregate with reasoning", output: "answer", native: aggregate(reasoning)},
+		{name: "structured summary string", structured: true, output: structured, native: structuredSummary("bad"), reject: true},
+		{name: "reasoning ID incompatible with delivery", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "id": 7}), reject: true},
+		{name: "reasoning status incompatible with delivery", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "status": map[string]any{}}), reject: true},
+		{name: "structured summary nonobject", structured: true, output: structured, native: structuredSummary([]any{1}), reject: true},
+		{name: "structured summary invalid text", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": "summary_text", "text": 7}}), reject: true},
+		{name: "structured summary extension", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": "summary_text", "text": "why", "vendor": "keep"}})},
 		{name: "aggregate contradicts Go output", output: "different", native: aggregate(reasoning), reject: true},
 		{name: "aggregate with empty array", output: "answer", native: aggregate([]any{}...), reject: true},
 		{name: "aggregate with empty message", output: "answer", native: aggregate(message("", "")), reject: true},
