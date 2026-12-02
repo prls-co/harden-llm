@@ -125,11 +125,14 @@ accepted image only when those inputs are unchanged. Then:
    is rejected. HTTP application apply retains `--wait`.
 3. Using the same protected Compose inputs/image, run the worker service once
    with command `batch-upgrade`. Require `status: v2_ready`, the configured pool
-   and generation, and no outstanding legacy ownership. The command performs
+   and a workflow generation matching the active database marker. Its
+   `outstanding` count describes current V2 permits and may be positive.
+   The command performs
    the explicit V1 drain/handoff when needed. Do not change pool identity to
    bypass a drain or restriction.
-4. Apply `harden-llm-gateway` with the same `--expected-release`, plus
-   `harden-llm-web` when its runtime inputs changed. Recheck
+4. Apply `harden-llm-gateway` with the same `--expected-release`. If web
+   inputs changed, set its own image and both release identities and apply
+   web separately with its accepted SHA. Recheck
    gateway/worker image IDs, source labels, controller equivalence and Temporal
    control/provider pollers. Gateway retains its HTTP health check. The worker
    must be running with its intentionally disabled HTTP health check; pollers

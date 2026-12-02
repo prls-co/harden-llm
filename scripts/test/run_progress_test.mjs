@@ -72,23 +72,30 @@ test("TEST-257 a delivered Responses failure terminal remains a functional failu
 
 test("headless CLI requires HARDEN_LLM_TOKEN and sends one standard Responses request", async t => {
   let cliRequests = 0;
+  let validationError;
   const server = createServer((request, response) => {
     if (request.url !== "/v1/responses") {
       response.writeHead(404).end();
       return;
     }
     cliRequests++;
-    assert.equal(request.method, "POST");
-    assert.equal(request.headers.authorization, "Bearer fixture-api-token");
-    assert.equal(request.headers.accept, "text/event-stream");
     let body = "";
     request.setEncoding("utf8");
     request.on("data", chunk => { body += chunk; });
     request.on("end", () => {
-      const parsed = JSON.parse(body);
-      assert.equal(parsed.model, "fixture-model");
-      assert.equal(parsed.input, "fixture");
-      assert.equal(parsed.stream, true);
+      try {
+        assert.equal(request.method, "POST");
+        assert.equal(request.headers.authorization, "Bearer fixture-api-token");
+        assert.equal(request.headers.accept, "text/event-stream");
+        const parsed = JSON.parse(body);
+        assert.equal(parsed.model, "fixture-model");
+        assert.equal(parsed.input, "fixture");
+        assert.equal(parsed.stream, true);
+      } catch (error) {
+        validationError ??= error;
+        response.writeHead(400).end();
+        return;
+      }
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.end('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp-test","status":"completed","harden":{"execution_id":"exec-test","trace_id":"trace-test"}}}\n\n');
     });
@@ -117,6 +124,7 @@ test("headless CLI requires HARDEN_LLM_TOKEN and sends one standard Responses re
   assert.equal(cliRequests, 0);
 
   const accepted = await execute({ ...process.env, HARDEN_LLM_TOKEN: "fixture-api-token" }, ["--url", endpoint, "--body-stdin"]);
+  if (validationError) throw validationError;
   assert.equal(accepted.code, 0, accepted.stderr);
   assert.equal(cliRequests, 1);
   assert.match(accepted.stdout, /"terminal":true/);

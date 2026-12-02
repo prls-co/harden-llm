@@ -50,24 +50,28 @@ and [worker readiness procedure](cpa-batch-jobs.md#21-production-controller-roll
    inspect every difference and apply the same scope only after review.
    Exit 1 requires diagnosis. These rules apply to each service in both directions.
 2. Require worker convergence, `batch-upgrade` reporting `v2_ready` for
-   the configured pool/generation with no outstanding legacy ownership, and
+   the configured pool with matching active generation, and
    fresh workflow, control and provider pollers belonging to the worker.
+   The command's `outstanding` value counts current V2 permits.
 3. Check and, when reviewed differences require it, apply
    `--services harden-llm-gateway --expected-release "$release_sha"`.
    With the base descriptor alone, start at this gateway stage. For changed
-   web inputs check and apply web separately with its accepted `web_sha`.
+   web inputs set the web image override, expected image ID and both web
+   release variables to its accepted identity, then check/apply web with `web_sha`.
    At the v0.2.1 checkpoint gateway and worker ran `c43f467` while web
    retained `4cdb11c`. Verify final scoped equivalence, identities and HTTP health.
 4. For rollback first confirm prior schema and batch compatibility. Restore
    just the matching gateway/worker image and release fields in the current
-   descriptor, then repeat worker, readiness and gateway stages with the prior
-   full SHA. Preserve unrelated settings. Follow the [rollback procedure](../plans/gateway-image-build-deployment-spec.md#6-rollback).
+   descriptor. Batch installations repeat worker, readiness and gateway stages.
+   A base installation begins at gateway. Revert web separately when selected.
+   Follow the [rollback procedure](../plans/gateway-image-build-deployment-spec.md#6-rollback).
 
 A changed gateway or worker apply runs `gateway-schema` from the accepted
 gateway image and protected database configuration before application startup.
-A frontend-only or equivalent apply runs no schema command. Schema creation
-is transactional, matching version 1 is a no-op, and a version mismatch fails
-without modifying old data. The scoped commands preserve shared dependencies.
+A frontend-only or equivalent apply runs no schema command. The schema command
+validates and applies compatible additions in separate reference and batch
+transactions. A database already matching the selected image needs no changes.
+The scoped commands preserve shared dependencies.
 
 The approved obsolete-resource list is `deploy/reference-reset.json`. Remove
 that old HLLM database container and volume only during the reviewed production

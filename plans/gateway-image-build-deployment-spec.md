@@ -432,17 +432,34 @@ already-built or already-deployed image.
      `controller apply harden-llm-batch-worker "$release_sha"`. Require the
      follow-up scoped check to exit 0. The worker has process health. Its
      HTTP health check is intentionally disabled.
-   - Run the matching binary against that worker's protected configuration.
-     These commands select the descriptor's existing runtime identity:
+   - Run the matching binary against the exact container returned by a fresh
+     worker check. From the repository root, reuse the controller's Docker
+     context and transport environment, including any descriptor-supplied
+     `DOCKER_CONFIG`, TLS and socket settings:
 
      ```bash
-     context=$(jq -er '.dockerContext' "$descriptor")
-     worker=$(jq -er '.services["harden-llm-batch-worker"].container' "$descriptor")
-     docker --context "$context" exec "$worker" /harden-llm-gateway batch-upgrade
+     node --input-type=module - "$descriptor" "$release_sha" <<'JS'
+     import { spawnSync } from "node:child_process";
+     import { buildComposeEnvironment, loadDescriptor, runCheck } from "./scripts/production-config.mjs";
+     const [path, expectedRelease] = process.argv.slice(2);
+     const descriptor = loadDescriptor(path);
+     const checked = runCheck(descriptor, { services: ["harden-llm-batch-worker"], expectedRelease });
+     const id = checked.runtime[0]?.container?.Id;
+     if (!checked.runtimeVerified || checked.differences.length || !/^[0-9a-f]{64}$/.test(id ?? "")) {
+       throw new Error("worker equivalence and container identity are required");
+     }
+     const child = spawnSync("docker", ["--context", descriptor.dockerContext, "exec", id,
+       "/harden-llm-gateway", "batch-upgrade"], { env: buildComposeEnvironment(checked.resolved), stdio: "inherit" });
+     process.exitCode = child.status ?? 1;
+     JS
      ```
 
-     Require `v2_ready`, the configured pool and generation, and zero outstanding
-     legacy ownership. From the approved Temporal endpoint and namespace,
+     Require successful exit, `v2_ready` and the configured pool ID. The
+     command confirms that the workflow generation matches the active
+     database marker. The reported `outstanding` counts current V2 permits
+     and can be positive after a successful handoff. A step requiring an idle
+     pool must quiesce submissions and establish its own drain condition.
+     From the approved Temporal endpoint and namespace,
      verify a poller owned by this worker after its container start for each
      queue/type. Supply the worker's configured queue in `queue`. Use the
      deployment's Temporal CLI connection settings for these read-only calls:
@@ -455,7 +472,10 @@ already-built or already-deployed image.
 
    - Run `controller check harden-llm-gateway "$release_sha"`. After reviewing
      allowed differences run `controller apply harden-llm-gateway "$release_sha"`.
-     Include a separate web stage only when its runtime inputs changed:
+     When web runtime inputs change, first set the web `serviceImageOverrides`
+     entry, `expectedImage`, and both `HARDEN_LLM_RELEASE` and
+     `HARDEN_LLM_WEB_RELEASE` in the web identity and service environment
+     overrides for its certified `web_sha`. Then run
      `controller check harden-llm-web "$web_sha"` and, after review,
      `controller apply harden-llm-web "$web_sha"`, using the web image's own
      certified full SHA. If an apply fails, inspect actual convergence before
@@ -494,14 +514,17 @@ the reference cutover runbook for this boundary.
    identities from the checkpoint into the current descriptor. Preserve web,
    shared services and any later unrelated settings. Use the matching prior
    gateway fields alone for a deployment without the batch overlay.
-3. Set `release_sha` to the previous full source SHA. Repeat section 5's
-   scoped worker `check`, review and `apply`, then its `batch-upgrade` and
-   three poller checks. Proceed to gateway `check`, review and `apply` only
-   after that worker meets the readiness criteria. A separately reverting web
-   image uses its own prior `web_sha`. The section 5 exit table applies at each stage.
-4. Require scoped `check` exit 0 for each selected service. Verify worker and
-   gateway image IDs and release identities, fresh worker pollers, gateway
-   health, API/web and reference probes, and shared storage owner identities.
+3. Set `release_sha` to the previous full source SHA. With the batch overlay,
+   repeat section 5's worker check/apply, `batch-upgrade` and three poller
+   checks before gateway check/apply. With the base descriptor, proceed
+   directly to gateway check/apply. For a selected web rollback restore
+   its prior image override, expected image ID and both web release values
+   before its separate check/apply with the prior `web_sha`. The section 5
+   exit table applies at each stage.
+4. Require scoped `check` exit 0 and the expected image and release identity
+   for each selected service. Confirm worker pollers when the batch overlay
+   is present. Verify gateway health, API/web and reference probes and
+   shared storage owner identities.
 5. Retain the failed release image and diagnostics until the cause is
    understood. Do not delete volumes, databases, sessions, or unrelated
    containers during rollback.

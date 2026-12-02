@@ -51,6 +51,14 @@
         "accepted": true
       }
     ],
+    "hostedPRFast": {
+      "event": "pull_request",
+      "run": "https://github.com/prls-co/harden-llm/actions/runs/46581564943",
+      "job": "https://github.com/prls-co/harden-llm/actions/runs/46581564943/job/142417201739",
+      "checkoutRef": "refs/remotes/pull/191/merge",
+      "checkoutSha": "10a9185489686ce2f6480a640ece82d86d83eecc",
+      "conclusion": "success"
+    },
     "localQualificationSource": "a49bb79da199ab6b442d1e79da96da197ccc3b82",
     "sameSourceLocalAndHostedPRQualification": false,
     "cacheCompatibility": {

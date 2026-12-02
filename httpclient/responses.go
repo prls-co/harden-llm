@@ -132,7 +132,17 @@ func (item *ResponseOutputItem) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var err error
-	switch decoded.Type {
+	kind := decoded.Type
+	if _, typed := fields["type"]; !typed {
+		var role string
+		if err := fields.decode(map[string]any{"role": &role}); err != nil {
+			return err
+		}
+		if role == "" || role == "assistant" {
+			kind = "message"
+		}
+	}
+	switch kind {
 	case "reasoning":
 		err = fields.decode(map[string]any{"summary": &decoded.Summary})
 	case "message":
@@ -151,7 +161,9 @@ func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
 }
 
 func (content *ResponseOutputContent) UnmarshalJSON(data []byte) error {
-	return decodeResponseObject(data, map[string]any{"type": &content.Type, "text": &content.Text, "annotations": &content.Annotations})
+	return decodeResponseVariant(data, &content.Type, "output_text", map[string]any{
+		"text": &content.Text, "annotations": &content.Annotations,
+	})
 }
 
 func (action *ResponseSearchAction) UnmarshalJSON(data []byte) error {
@@ -165,10 +177,28 @@ func (source *ResponseSearchSource) UnmarshalJSON(data []byte) error {
 }
 
 func (annotation *ResponseAnnotation) UnmarshalJSON(data []byte) error {
-	return decodeResponseObject(data, map[string]any{
-		"type": &annotation.Type, "start_index": &annotation.StartIndex, "end_index": &annotation.EndIndex,
+	return decodeResponseVariant(data, &annotation.Type, "url_citation", map[string]any{
+		"start_index": &annotation.StartIndex, "end_index": &annotation.EndIndex,
 		"url": &annotation.URL, "title": &annotation.Title,
 	})
+}
+
+// A sparse known form may omit its discriminator. An explicit extension
+// keeps its kind and does not project its private fields onto the known form.
+func decodeResponseVariant(data []byte, kind *string, known string, destinations map[string]any) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["type"]; present {
+		if err := fields.decode(map[string]any{"type": kind}); err != nil {
+			return err
+		}
+		if *kind != known {
+			return nil
+		}
+	}
+	return fields.decode(destinations)
 }
 
 // ResponsesFailure preserves the authoritative terminal error and optional
