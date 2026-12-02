@@ -161,9 +161,14 @@ func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
 }
 
 func (content *ResponseOutputContent) UnmarshalJSON(data []byte) error {
-	return decodeResponseVariant(data, &content.Type, "output_text", map[string]any{
-		"text": &content.Text, "annotations": &content.Annotations,
-	})
+	var decoded ResponseOutputContent
+	if err := decodeResponseVariant(data, &decoded.Type, "output_text", map[string]any{
+		"text": &decoded.Text, "annotations": &decoded.Annotations,
+	}); err != nil {
+		return err
+	}
+	*content = decoded
+	return nil
 }
 
 func (action *ResponseSearchAction) UnmarshalJSON(data []byte) error {
@@ -177,10 +182,15 @@ func (source *ResponseSearchSource) UnmarshalJSON(data []byte) error {
 }
 
 func (annotation *ResponseAnnotation) UnmarshalJSON(data []byte) error {
-	return decodeResponseVariant(data, &annotation.Type, "url_citation", map[string]any{
-		"start_index": &annotation.StartIndex, "end_index": &annotation.EndIndex,
-		"url": &annotation.URL, "title": &annotation.Title,
-	})
+	var decoded ResponseAnnotation
+	if err := decodeResponseVariant(data, &decoded.Type, "url_citation", map[string]any{
+		"start_index": &decoded.StartIndex, "end_index": &decoded.EndIndex,
+		"url": &decoded.URL, "title": &decoded.Title,
+	}); err != nil {
+		return err
+	}
+	*annotation = decoded
+	return nil
 }
 
 // A sparse known form may omit its discriminator. An explicit extension
@@ -319,13 +329,11 @@ func (client *Client) Responses(ctx context.Context, input ResponsesInput) (Resp
 	}
 	if out.OutputText == "" {
 		var text strings.Builder
+		// The wire decoder projects text only from recognized message parts,
+		// including sparse parts with an omitted discriminator.
 		for _, item := range out.Output {
-			if item.Type == "message" {
-				for _, part := range item.Content {
-					if part.Type == "output_text" {
-						text.WriteString(part.Text)
-					}
-				}
+			for _, part := range item.Content {
+				text.WriteString(part.Text)
 			}
 		}
 		out.OutputText = text.String()

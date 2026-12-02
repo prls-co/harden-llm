@@ -24,6 +24,26 @@ func TestResponsesClientContract(t *testing.T) {
 	})
 	input := ResponsesInput{Model: "test-model", Input: []ResponseMessage{{"system", "rules"}, {"user", "input"}, {"assistant", "invalid"}, {"user", "correct"}}, Text: ResponseText{Format: ResponseFormat{Type: "json_schema", Name: "entity", Schema: json.RawMessage(`{"type":"object","properties":{},"required":[],"additionalProperties":false}`), Strict: true}}, Harden: ResponseControls{Diagnostics: true}}
 	input.Reasoning = &ResponseReasoning{Summary: "auto"}
+	t.Run("only sparse answer with null aggregate", func(t *testing.T) {
+		client, calls := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"r","object":"response","created_at":1,"status":"completed","model":"test-model","parallel_tool_calls":false,"output_text":null,"output":[{"role":"assistant","content":[{"type":"extension","text":"opaque"},{"text":"{}"}]}]}`)
+		})
+		got, err := client.Responses(t.Context(), input)
+		if err != nil || got.OutputText != "{}" || calls.Load() != 1 {
+			t.Fatalf("answer=%q calls=%d err=%v", got.OutputText, calls.Load(), err)
+		}
+	})
+	t.Run("reuse across opaque variants", func(t *testing.T) {
+		part := ResponseOutputContent{Type: "output_text", Text: "prior", Annotations: []ResponseAnnotation{{Type: "url_citation"}}}
+		if err := json.Unmarshal([]byte(`{"type":"future_part","text":7}`), &part); err != nil || !reflect.DeepEqual(part, ResponseOutputContent{Type: "future_part"}) {
+			t.Fatalf("part=%+v err=%v", part, err)
+		}
+		annotation := ResponseAnnotation{Type: "url_citation", URL: "https://example.test/", Title: "prior", StartIndex: 1, EndIndex: 3}
+		if err := json.Unmarshal([]byte(`{"type":"future_annotation","title":7}`), &annotation); err != nil || annotation != (ResponseAnnotation{Type: "future_annotation"}) {
+			t.Fatalf("annotation=%+v err=%v", annotation, err)
+		}
+	})
 	client, calls := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" || r.Header.Get("Accept") != "application/json" {
 			t.Errorf("unexpected HTTP request %s %s", r.Method, r.URL.Path)
@@ -48,8 +68,8 @@ func TestResponsesClientContract(t *testing.T) {
 			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"summary","Type":42},{"TEXT":"extension","type":"extension_part"}]},
 			{"type":"reasoning","Summary":42,"ID":false},
 			{"type":"future_item","action":"extension","content":[{"text":7}]},
-			{"type":"message","content":[{"type":"future_part","text":7},{"type":"output_text","text":"{}","Text":42,"annotations":[{"type":"future_annotation","title":17},{"type":"url_citation","url":"https://example.test/","URL":false}]}]},
-			{"role":"assistant","content":[{"text":"sparse"}]},
+			{"type":"message","content":[{"type":"future_part","text":7},{"type":"output_text","text":"{","Text":42,"annotations":[{"type":"future_annotation","title":17},{"type":"url_citation","url":"https://example.test/","URL":false}]}]},
+			{"role":"assistant","content":[{"text":"}"}]},
 			{"type":"web_search_call","action":{"type":"search","query":"q","Query":false,"sources":[{"type":"url","url":"https://example.test/","URL":false}]}}
 		],"output_text":null,"parallel_tool_calls":false,"harden":{}}`)
 	})
@@ -66,7 +86,7 @@ func TestResponsesClientContract(t *testing.T) {
 	}
 	wantURL := "https://example.test/"
 	msg, sparse, action := got.Output[3], got.Output[4], got.Output[5].Action
-	if len(sparse.Content) != 1 || sparse.Content[0].Text != "sparse" || len(msg.Content) != 2 || msg.Content[0].Type != "future_part" ||
+	if len(sparse.Content) != 1 || sparse.Content[0].Text != "}" || len(msg.Content) != 2 || msg.Content[0].Type != "future_part" ||
 		len(msg.Content[1].Annotations) != 2 || msg.Content[1].Annotations[0].Type != "future_annotation" || msg.Content[1].Annotations[1].URL != wantURL ||
 		action == nil || action.Query != "q" || len(action.Sources) != 1 || action.Sources[0].URL != wantURL {
 		t.Fatalf("typed message or search evidence lost: %+v %+v", msg, action)

@@ -123,13 +123,17 @@ accepted image only when those inputs are unchanged. Then:
    service without an HTTP health check. Final process/image checks still run;
    the next step establishes Temporal readiness. Mixed worker/application apply
    is rejected. HTTP application apply retains `--wait`.
-3. Using the same protected Compose inputs/image, run the worker service once
-   with command `batch-upgrade`. Require `status: v2_ready`, the configured pool
+3. From the repository root use the [checked-container batch-upgrade command](../plans/gateway-image-build-deployment-spec.md#5-deployment-contract).
+   It uses the controller's Docker transport and the container ID returned by
+   the fresh worker check. Require `status: v2_ready`, the configured pool
    and a workflow generation matching the active database marker. Its
    `outstanding` count describes current V2 permits and may be positive.
    The command performs
    the explicit V1 drain/handoff when needed. Do not change pool identity to
-   bypass a drain or restriction.
+   bypass a drain or restriction. Before gateway apply, verify a fresh workflow
+   poller and control-activity poller on the configured queue, and a fresh
+   provider-activity poller on its `/provider` queue. Match their worker
+   identity and last access to the checked container and its start time.
 4. Apply `harden-llm-gateway` with the same `--expected-release`. If web
    inputs changed, set its own image and both release identities and apply
    web separately with its accepted SHA. Recheck
