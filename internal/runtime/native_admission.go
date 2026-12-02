@@ -49,10 +49,31 @@ func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured b
 		return false
 	}
 	output := ExtractNativeOutput(protocol, response, finalOnly)
-	if output.Malformed || output.Refusal || output.Empty {
+	if output.Malformed || output.Refusal {
 		return false
 	}
+	if output.Empty {
+		assistant, _ := asAssistantOutput(result.Output)
+		return protocol == ProtocolOpenAIResponses && !finalOnly && hasAggregate &&
+			len(assistant.ToolCalls) == 0 && ResponsesMetadataOnly(arrayValue(response["output"]))
+	}
 	return reconcileNativeOutput(protocol, result.Output, structured, finalOnly, hasAggregate, output)
+}
+
+// ResponsesMetadataOnly reports whether a nonempty item list leaves the verified
+// top-level aggregate as the only answer available for message projection.
+func ResponsesMetadataOnly(items []any) bool {
+	for _, raw := range items {
+		kind := stringValue(objectValue(raw)["type"])
+		switch kind {
+		case "message", "function_call", "web_search_call", "refusal":
+			return false
+		}
+		if strings.TrimSpace(kind) == "" {
+			return false
+		}
+	}
+	return len(items) > 0
 }
 
 func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {
@@ -73,7 +94,7 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 		return nil, false, hasAggregate, true, true
 	}
 	outputItems := arrayValue(items)
-	if len(outputItems) == 0 || !validResponsesAdmissionItems(outputItems) {
+	if len(outputItems) == 0 || ValidateResponsesAdmissionItems(outputItems) != nil {
 		return nil, false, false, false, false
 	}
 	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
@@ -82,23 +103,25 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 	return map[string]any{"output": items}, finalOnly, hasAggregate, false, true
 }
 
-func validResponsesAdmissionItems(items []any) bool {
+// ValidateResponsesAdmissionItems checks message roles and completion at both
+// boundaries: original provider items before pruning and retained cache items.
+func ValidateResponsesAdmissionItems(items []any) error {
 	for _, raw := range items {
 		item := objectValue(raw)
 		switch item["type"] {
 		case "message", nil:
 			if role, present := item["role"]; present && role != "assistant" {
-				return false
+				return invalidNativeAnswer()
 			}
 		case "function_call":
 		default:
 			continue
 		}
 		if status, present := item["status"]; present && status != "completed" {
-			return false
+			return invalidNativeAnswer()
 		}
 	}
-	return true
+	return nil
 }
 
 func validChatAdmissionEnvelope(response map[string]any) bool {

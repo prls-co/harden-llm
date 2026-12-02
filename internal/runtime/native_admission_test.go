@@ -27,6 +27,10 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 	assistant := AssistantOutput{Content: "answer", ToolCalls: []AssistantToolCall{tool}}
 	structured := map[string]any{"id": json.Number("9007199254740993")}
 	const structuredText = ` {"id": 9007199254740993} `
+	aggregate := func(items ...any) map[string]any {
+		return map[string]any{"output_text": "answer", "output": items}
+	}
+	reasoning := map[string]any{"type": "reasoning"}
 	for _, tc := range []struct {
 		name       string
 		output     any
@@ -37,6 +41,18 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		protocol   string
 		reject     bool
 	}{
+		{name: "verified aggregate with reasoning", output: "answer", native: aggregate(reasoning)},
+		{name: "aggregate contradicts Go output", output: "different", native: aggregate(reasoning), reject: true},
+		{name: "aggregate with empty array", output: "answer", native: aggregate([]any{}...), reject: true},
+		{name: "aggregate with empty message", output: "answer", native: aggregate(message("", "")), reject: true},
+		{name: "aggregate with untyped empty item", output: "answer", native: aggregate(map[string]any{}), reject: true},
+		{name: "aggregate with malformed item", output: "answer", native: aggregate(42), reject: true},
+		{name: "aggregate with refusal item", output: "answer", native: aggregate(map[string]any{"type": "refusal"}), reject: true},
+		{name: "aggregate with refused message", output: "answer", native: aggregate(map[string]any{"type": "message", "content": []any{map[string]any{"type": "refusal"}}}), reject: true},
+		{name: "aggregate with missing tool handoff", output: assistant, native: aggregate(reasoning), reject: true},
+		{name: "aggregate with unexpected tool handoff", output: "answer", native: aggregate(toolItem(tool.Function.Arguments)), reject: true},
+		{name: "aggregate with search call only", output: "answer", native: aggregate(map[string]any{"type": "web_search_call"}), reject: true},
+		{name: "aggregate with search missing final answer", output: "answer", native: aggregate(reasoning), search: nativeSearchFixture(), reject: true},
 		{name: "unknown native protocol", protocol: "other", output: "a", native: map[string]any{"output_text": "a"}, reject: true},
 		{name: "nonterminal native message", output: "a", native: map[string]any{"output": []any{map[string]any{"type": "message", "status": "in_progress", "content": []any{map[string]any{"text": "a"}}}}}, reject: true},
 		{name: "wrong role", protocol: "chat-completions", output: "a", native: map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "user", "content": "a"}}}}, reject: true},

@@ -3,6 +3,7 @@ package httpapi
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-403
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,146 @@ import (
 	"github.com/prls-co/harden-llm/httpclient"
 	"github.com/prls-co/harden-llm/stateful"
 )
+
+func publicResponsesRequest(t *testing.T, body string) hardenllm.Request {
+	t.Helper()
+	var decoded responsesRequest
+	w := httptest.NewRecorder()
+	if !decodeGeneration(w, []byte(body), &decoded, true) {
+		t.Fatal(w.Body)
+	}
+	prepared, ok := prepareResponses(w, decoded)
+	if !ok {
+		t.Fatal(w.Body)
+	}
+	req := prepared.Request
+	req.ConnectionID, req.RecoveryPolicy, req.CacheMode = prepared.Connection, prepared.Recovery, prepared.Cache
+	return req
+}
+
+type replayResponse struct {
+	Text  string            `json:"output_text"`
+	Items []json.RawMessage `json:"output"`
+}
+
+// Compare public Go and both HTTP delivery paths against the same persisted row.
+func checkResponsesReplay(t *testing.T, body, wire, wantAggregate, wantDeltas string) (hardenllm.Result, replayResponse) {
+	t.Helper()
+	gate, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+	fresh, err := client.Call(t.Context(), publicResponsesRequest(t, body))
+	if err != nil || !fresh.Cache.Written || calls.Load() != 1 || cache.writes != 1 {
+		t.Fatalf("fresh result: err=%v written=%t calls=%d writes=%d", err, fresh.Cache.Written, calls.Load(), cache.writes)
+	}
+	row := cache.records[fresh.Cache.OperationHash]
+	before := bytes.Clone(row.ProviderResult)
+	var stored struct {
+		Native map[string]any `json:"nativeResponse"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(before))
+	decoder.UseNumber()
+	if err := decoder.Decode(&stored); err != nil || !reflect.DeepEqual(stored.Native, fresh.NativeResponse) {
+		t.Fatalf("persisted native output differs from fresh output: %s, err=%v", before, err)
+	}
+	read := func(request string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := postOrdinary(gate, "/v1/responses", request)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Status") != "harden-llm; hit" {
+			t.Fatalf("expected cached HTTP response, got %d %s", w.Code, w.Body)
+		}
+		return w
+	}
+	var buffered replayResponse
+	if err := json.Unmarshal(read(body).Body.Bytes(), &buffered); err != nil || buffered.Text != wantAggregate {
+		t.Fatalf("buffered aggregate=%q err=%v", buffered.Text, err)
+	}
+	stream := read(strings.TrimSuffix(body, "}") + `,"stream":true}`)
+	var deltas strings.Builder
+	completed := 0
+	for line := range strings.SplitSeq(stream.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type, Delta string
+			Response    replayResponse
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		switch event.Type {
+		case "response.output_text.delta":
+			deltas.WriteString(event.Delta)
+		case "response.completed":
+			completed++
+			if !reflect.DeepEqual(event.Response, buffered) {
+				t.Fatalf("completed output=%s, buffered=%s", event.Response.Items, buffered.Items)
+			}
+		}
+	}
+	if completed != 1 || deltas.String() != wantDeltas || calls.Load() != 1 || cache.writes != 1 ||
+		!bytes.Equal(before, cache.records[fresh.Cache.OperationHash].ProviderResult) {
+		t.Fatalf("completed=%d deltas=%q calls=%d writes=%d", completed, deltas.String(), calls.Load(), cache.writes)
+	}
+	return fresh, buffered
+}
+
+func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
+	const body = `{"model":"fixture","input":"hello","harden":{"cache":"cache"}}`
+	const reasoning = `{"type":"reasoning","id":"rs_1","summary":[],"extension":"keep"}`
+	const opaque = `{"type":"future_item","vendor":true}`
+	const message = `{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`
+	for _, tc := range []struct {
+		name     string
+		items    []string
+		existing bool
+	}{
+		{"reasoning", []string{reasoning}, false},
+		{"with extension", []string{reasoning, opaque}, false},
+		{"existing message", []string{reasoning, message}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := `{"status":"completed","output_text":"answer","output":[` + strings.Join(tc.items, ",") + "]}"
+			fresh, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+			native := fresh.NativeResponse["output"].([]any)
+			if fresh.Output != "answer" || len(native) != len(tc.items) {
+				t.Fatalf("Go output=%v native=%v", fresh.Output, native)
+			}
+			messageIndex := len(tc.items)
+			wantID := "msg_" + fresh.CallID
+			if tc.existing {
+				messageIndex--
+				wantID = "msg_original"
+			}
+			if len(buffered.Items) != messageIndex+1 {
+				t.Fatalf("delivered items=%s", buffered.Items)
+			}
+			for i := 0; i < messageIndex; i++ {
+				var want, got map[string]any
+				if err := json.Unmarshal([]byte(tc.items[i]), &want); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(buffered.Items[i], &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(native[i], want) {
+					t.Fatalf("item %d: native=%v delivered=%v want=%v", i, native[i], got, want)
+				}
+			}
+			var msg struct {
+				ID, Role, Status, Type string
+				Content                []httpclient.ResponseOutputContent
+			}
+			if err := json.Unmarshal(buffered.Items[messageIndex], &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.ID != wantID || msg.Role != "assistant" || msg.Status != "completed" || msg.Type != "message" ||
+				len(msg.Content) != 1 || msg.Content[0].Type != "output_text" || msg.Content[0].Text != "answer" {
+				t.Fatalf("projected assistant message=%s", buffered.Items[messageIndex])
+			}
+		})
+	}
+}
 
 func TestOpenAIContractNativeResponseReplay(t *testing.T) {
 	const response = `{"id":"resp_original","model":"provider-model","created_at":123,"object":"response","status":"completed","parallel_tool_calls":false,"extension":{"n":9007199254740993,"optional":null},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5,"extra":true},"output":[{"type":"reasoning","id":"rs_original","summary":[{"type":"summary_text","text":"why"}]},{"type":"future_item","future":true},{"type":"message","id":"msg_original","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"answer","extra":false}]}]}`

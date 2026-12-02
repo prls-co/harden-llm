@@ -811,6 +811,105 @@ func TestResponsesSearchProjectionStructuredAggregate(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Text != `{ "n": 1 }` {
 		t.Fatalf("provider aggregate changed: %q", got.Text)
 	}
+	cacheRequest := strings.TrimSuffix(request, "}") + `,"harden":{"cache":"cache"}}`
+	const spaced = `{ "n": 1 }`
+	const precise = `{"n":9007199254740993}`
+	const preciseSpaced = `{ "n": 9007199254740993 }`
+	for _, tc := range []struct {
+		name, parts, aggregate, wantObject string
+		wantParts                          []string
+	}{
+		{"parsed_only", `[{"type":"output_text","parsed":{"n":1}}]`, spaced, answer, []string{spaced}},
+		{"absent_aggregate", `[{"parsed":{"n":1}}]`, "", answer, []string{answer}},
+		{"explicit_text", `[{"text":"{\"n\":1}","parsed":{"n":1}}]`, spaced, answer, []string{answer}},
+		{"explicit_alias", `[{"content":"{\"n\":1}","parsed":{"n":1}}]`, spaced, answer, []string{answer}},
+		{"multiple_parsed", `[{"parsed":{"n":1}},{"json":{"n":1}}]`, spaced, answer, []string{spaced, ""}},
+		{"large_integer", `[{"parsed":` + precise + `}]`, preciseSpaced, precise, []string{preciseSpaced}},
+		{"contradiction", `[{"parsed":{"n":1}}]`, `{"n":2}`, "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := `{"status":"completed","output":[{"type":"web_search_call","status":"completed"},{"type":"message","role":"assistant","phase":"final_answer","content":` + tc.parts + `}]`
+			if tc.aggregate != "" {
+				wire += `,"output_text":` + fmt.Sprintf("%q", tc.aggregate)
+			}
+			wire += "}"
+			if tc.wantParts == nil {
+				gate, _, cache, calls := searchGateway(t, "responses", []byte(wire))
+				rec := postOrdinary(gate, "/v1/responses", cacheRequest)
+				if rec.Code != 502 || !strings.Contains(rec.Body.String(), `"NATIVE_OUTPUT_INVALID"`) || calls.Load() != 1 || cache.writes != 0 {
+					t.Fatalf("HTTP=%d body=%s calls=%d writes=%d", rec.Code, rec.Body, calls.Load(), cache.writes)
+				}
+				return
+			}
+			wantAggregate := tc.aggregate
+			if wantAggregate == "" {
+				wantAggregate = tc.wantObject
+			}
+			fresh, buffered := checkResponsesReplay(t, cacheRequest, wire, wantAggregate, strings.Join(tc.wantParts, ""))
+			object, ok := fresh.Output.(map[string]any)
+			encoded, err := json.Marshal(object)
+			if !ok || err != nil || string(encoded) != tc.wantObject || len(buffered.Items) != 2 {
+				t.Fatalf("Go output=%#v items=%s", fresh.Output, buffered.Items)
+			}
+			var msg httpclient.ResponseOutputItem
+			if err := json.Unmarshal(buffered.Items[1], &msg); err != nil {
+				t.Fatal(err)
+			}
+			var parts []string
+			for _, part := range msg.Content {
+				parts = append(parts, part.Text)
+			}
+			if msg.Type != "message" || !reflect.DeepEqual(parts, tc.wantParts) {
+				t.Fatalf("message=%s want parts=%q", buffered.Items[1], tc.wantParts)
+			}
+		})
+	}
+}
+
+func TestResponsesSearchProjectionPreliminaryStatus(t *testing.T) {
+	const body = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"harden":{"cache":"cache"}}`
+	const preliminary = `{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"looking"}]}`
+	const final = `{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"done"}]}`
+	const search = `{"type":"web_search_call","status":"completed"}`
+	const tool = `{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}","status":"in_progress"}`
+	withStatus := func(item, status string) string { return strings.TrimSuffix(item, "}") + `,"status":"` + status + `"}` }
+	for _, tc := range []struct {
+		name, first, last string
+		reject            bool
+	}{
+		{"preliminary unfinished", withStatus(preliminary, "in_progress"), withStatus(final, "completed"), true},
+		{"completed", withStatus(preliminary, "completed"), withStatus(final, "completed"), false},
+		{"omitted", preliminary, final, false},
+		{"final unfinished", preliminary, withStatus(final, "in_progress"), true},
+		{"function unfinished", tool, final, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := `{"status":"completed","output_text":"done","output":[` + tc.first + "," + search + "," + tc.last + "]}"
+			if !tc.reject {
+				fresh, delivered := checkResponsesReplay(t, body, wire, "done", "done")
+				if fresh.Output != "done" || len(delivered.Items) != 2 {
+					t.Fatalf("Go output=%v delivered=%s", fresh.Output, delivered.Items)
+				}
+				return
+			}
+			_, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+			result, err := client.Call(t.Context(), publicResponsesRequest(t, body))
+			var provider *hardenllm.ProviderError
+			if !errors.As(err, &provider) || provider.Code != "NATIVE_OUTPUT_INVALID" || result.Output != nil ||
+				len(result.Attempts) != 1 || calls.Load() != 1 || cache.writes != 0 {
+				t.Errorf("Go rejection: err=%v output=%v attempts=%d calls=%d writes=%d", err, result.Output, len(result.Attempts), calls.Load(), cache.writes)
+			}
+			gate, _, httpCache, httpCalls := searchGateway(t, "responses", []byte(wire))
+			rec := postOrdinary(gate, "/v1/responses", body)
+			var failure struct{ Error struct{ Code string } }
+			if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != 502 || failure.Error.Code != "NATIVE_OUTPUT_INVALID" || httpCalls.Load() != 1 || httpCache.writes != 0 {
+				t.Errorf("HTTP=%d code=%q calls=%d writes=%d", rec.Code, failure.Error.Code, httpCalls.Load(), httpCache.writes)
+			}
+		})
+	}
 }
 
 func TestResponsesSearchProjectionCitationBounds(t *testing.T) {

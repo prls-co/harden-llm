@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/internal/runtime"
 )
 
 type chatCompletionResponse struct {
@@ -256,17 +257,18 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 	}
 	if items, ok := response["output"].([]any); ok {
 		items = slices.Clone(items)
-		response["output"] = items
 		if err := completeNativeItems(items, result, includeSources, content); err != nil {
 			return nil, err
 		}
+		if aggregate, ok := result.NativeResponse["output_text"].(string); ok && runtime.ResponsesMetadataOnly(items) {
+			// Admission verified the aggregate against the accepted output.
+			items = append(items, responseMessage(result, aggregate))
+		}
+		response["output"] = items
 	} else {
 		output := searchCallItems(result, includeSources)
 		if content != "" || len(calls) == 0 {
-			output = append(output, map[string]any{
-				"id": "msg_" + projectionCallID(result), "type": "message", "status": "completed", "role": "assistant",
-				"content": []any{map[string]any{"type": "output_text", "text": content, "annotations": annotations(result, content, responsesCitation)}},
-			})
+			output = append(output, responseMessage(result, content))
 		}
 		for index, call := range calls {
 			output = append(output, map[string]any{
@@ -286,8 +288,15 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 	return response, nil
 }
 
-// Materialize parsed-only answers once while retaining original text fragments and aliases.
-func materializeNativeText(items []any, text string) {
+func responseMessage(result hardenllm.Result, text string) map[string]any {
+	return map[string]any{
+		"id": "msg_" + projectionCallID(result), "type": "message", "status": "completed", "role": "assistant",
+		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": annotations(result, text, responsesCitation)}},
+	}
+}
+
+// Materialize parsed-only answers once and return the display text used for citation checks.
+func materializeNativeText(items []any, text, aggregate string) string {
 	var firstParsed map[string]any
 	hasText := false
 	for _, raw := range items {
@@ -315,8 +324,12 @@ func materializeNativeText(items []any, text string) {
 		}
 	}
 	if !hasText && firstParsed != nil {
+		if aggregate != "" {
+			text = aggregate
+		}
 		firstParsed["text"] = text
 	}
+	return text
 }
 
 func completeNativeItems(items []any, result hardenllm.Result, includeSources bool, text string) error {
@@ -340,7 +353,8 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 			items[i] = maps.Clone(item)
 		}
 	}
-	materializeNativeText(items, text)
+	aggregate, _ := result.NativeResponse["output_text"].(string)
+	text = materializeNativeText(items, text, aggregate)
 	projected := false
 	callIndex := 0
 	for i, raw := range items {
