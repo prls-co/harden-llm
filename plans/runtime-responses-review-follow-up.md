@@ -313,7 +313,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
   - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and run `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` against the §9 isolated historical manifest and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and, for EVAL-006, execute the complete historical subshell in §9 whose final command is `check_gate_status`
-  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds, selects extra suites, or runs its contract tests alongside Phoenix compilation. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
+  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. In the single-slot historical fixture, the contracts start before each selected frontend build. Both `frontend-ui-package` and `frontend-deterministic` fail their event-order assertion. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
   - Unlocks: P03.S04
@@ -486,12 +486,12 @@ After the two gates pass, record the local and hosted task results, cache matrix
 
 ```bash
 git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
-receipt_blob=$(git hash-object -w -- tmp/test-feedback/runtime-closeout/final-receipt.json)
+receipt_blob=$(git hash-object -w --no-filters -- tmp/test-feedback/runtime-closeout/final-receipt.json)
 git notes --ref=hllm-runtime-closeout add -C "$receipt_blob" "$candidate"
 git push origin refs/notes/hllm-runtime-closeout
 ```
 
-The blob retains the original receipt bytes, including the presence or absence of a final newline. If another publisher advances the ref between fetch and push, keep the local note. Run this block from the same checkout with the original `candidate` variable. It fetches the newer notes into a separate ref, merges distinct receipts, checks all remote note/object pairs and compares the local candidate receipt byte for byte. A second concurrent push can require the same recovery again.
+Bypassing Git clean filters retains the exact receipt bytes, including CRLF and the presence or absence of a final newline. If another publisher advances the ref between fetch and push, keep the local note. Run this block from the same checkout with the original `candidate` variable. It fetches the newer notes into a separate ref, merges distinct receipts, checks all remote note/object pairs and compares the local candidate receipt byte for byte. A second concurrent push can require the same recovery again.
 
 ```bash
 (
@@ -547,13 +547,15 @@ Record the tested SHA, completed steps, observations and counts. For a single de
 | P00 | Done | S01–S04 | 1 artifact, 3 duration cases | Restored exact nested keys | camelCase broke the artifact reader | None | Decode the actual stored JSON | None | `cf1b677` |
 | P01 | Done | S01–S04 | 1 dispatch, 0 writes, 6 stage names | Captured category after encoding | Serializer and observer each triggered a second dispatch | Added observer case | Read mutable inputs at the ownership boundary | None | `975e65e`, `e3bd25d` |
 | P02 | Done | S01–S06 | Invalid 502/0 writes, valid 200/1 write | Validated original items and exact-key delivery | Malformed output was admitted and sparse output was lost | Covered the actual Go HTTP client | Exercise fresh, replay and typed decoding | None | `955812f` through `087fab4` |
-| P03 | Done | S01–S06 | 42/42 controller, 9/9 historical cells, 10/10 fast locally and hosted | Corrected fixture routing, task selection and timing | Two hosted API timeouts and one extra focused suite | Kept a three-suite ordering rule in the runner | Compare real task intervals and exact SHAs | None | `68d73c2bc1cb4673ec53ed632abbf19623b40e40` |
+| P03 | Done | S01–S06 | 42/42 controller, 9/9 historical cells, 10/10 fast locally and hosted | Corrected fixture routing, task selection and timing | Two hosted API timeouts and one extra focused suite | Kept a three-suite ordering rule in the runner | Compare real task intervals and exact SHAs | None | `d8d92ae6d2fb4cdbd8d25dd17003a3668091036c` |
 
 The original CLI failure recorded an unauthenticated request of unknown origin. A loopback GET reproduced the fixture failure. A deliberately malformed authenticated POST subsequently surfaced its original assertion and exited before its timeout. Hosted `go-api` timed out at 240.031 and 240.042 seconds in runs 46954676518 and 46955972236. With the Go suites ordered, it passed in 21.841 seconds at `84d8215`. The implementation at `68d73c2` also preserves independent focused selection. Its hosted API task took 17.125 seconds. Every duration is one observation. [Qualified implementation and hosted fast job]( https://github.com/prls-co/harden-llm/actions/runs/46958350182 )
 
 Documentation checkpoint `939236e` has an independently recorded receipt. A subsequent handoff commit acquires its own receipt after both gates finish. Read the note for the SHA you intend to use with the §9 commands. An absent note means that handoff is pending. [Documentation checkpoint fast job]( https://github.com/prls-co/harden-llm/actions/runs/46959246965 )
 
 At `2153741`, hosted fast passed, but the shared local 12-CPU host reached a load average above 90. The local `runner-contracts` task exceeded 180 seconds and reported that the fake Docker fixture failed during pre-cleanup volume inventory. Retain that failed run. For the subsequent local qualification, limit BEAM to four schedulers per VM with `ERL_FLAGS="+S 4:4"`. At `48ef14c` the cleanup case passed, while the combined runner suite timed out at 180.154 seconds during the Phoenix builds. A scheduler regression then proved that the runner could start before the selected builds completed. The final manifest orders it after both. The four manifest CPU slots, all test assertions and task deadlines stay in effect. Hosted fast uses the workflow defaults.
+
+The completed implementation at `d8d92ae6d2fb4cdbd8d25dd17003a3668091036c` passed all ten fast tasks locally and on GitHub. The runner-contract suite began after both selected frontend builds and completed in 77.287 seconds locally and 32.223 seconds hosted, each a single observation under the 180-second budget. The exact-SHA Git note records the focused and race gates, controller cases, row digests and task reports. [Implementation fast job]( https://github.com/prls-co/harden-llm/actions/runs/46963440736/job/143757716426 )
 
 The implementation scope ends at the verified feature branch. Integration services, browsers, live inference and production rollout have separate qualification gates.
 
