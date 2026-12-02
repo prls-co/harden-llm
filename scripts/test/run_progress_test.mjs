@@ -71,10 +71,15 @@ test("TEST-257 a delivered Responses failure terminal remains a functional failu
 });
 
 test("headless CLI requires HARDEN_LLM_TOKEN and sends one standard Responses request", async t => {
+  let cliRequests = 0;
   const server = createServer((request, response) => {
-    assert.equal(request.headers.authorization, "Bearer fixture-api-token");
+    if (request.url !== "/v1/responses") {
+      response.writeHead(404).end();
+      return;
+    }
+    cliRequests++;
     assert.equal(request.method, "POST");
-    assert.equal(request.url, "/v1/responses");
+    assert.equal(request.headers.authorization, "Bearer fixture-api-token");
     assert.equal(request.headers.accept, "text/event-stream");
     let body = "";
     request.setEncoding("utf8");
@@ -84,14 +89,16 @@ test("headless CLI requires HARDEN_LLM_TOKEN and sends one standard Responses re
       assert.equal(parsed.model, "fixture-model");
       assert.equal(parsed.input, "fixture");
       assert.equal(parsed.stream, true);
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.end('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp-test","status":"completed","harden":{"execution_id":"exec-test","trace_id":"trace-test"}}}\n\n');
     });
-    response.writeHead(200, { "Content-Type": "text/event-stream" });
-    response.end('event: response.completed\ndata: {"type":"response.completed","response":{"id":"resp-test","status":"completed","harden":{"execution_id":"exec-test","trace_id":"trace-test"}}}\n\n');
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const script = fileURLToPath(new URL("../run-progress.mjs", import.meta.url));
   const endpoint = `http://127.0.0.1:${server.address().port}/v1/responses`;
+  // An unrelated request to this listener must not count as a CLI invocation.
+  assert.equal((await fetch(new URL("/", endpoint), { signal: AbortSignal.timeout(2_000) })).status, 404);
   const execute = (environment, args) => new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], { env: environment, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -107,9 +114,11 @@ test("headless CLI requires HARDEN_LLM_TOKEN and sends one standard Responses re
   const missing = await execute(missingTokenEnvironment, ["--url", endpoint, "--body-stdin"]);
   assert.equal(missing.code, 2);
   assert.match(missing.stderr, /HARDEN_LLM_TOKEN is required/);
+  assert.equal(cliRequests, 0);
 
   const accepted = await execute({ ...process.env, HARDEN_LLM_TOKEN: "fixture-api-token" }, ["--url", endpoint, "--body-stdin"]);
   assert.equal(accepted.code, 0, accepted.stderr);
+  assert.equal(cliRequests, 1);
   assert.match(accepted.stdout, /"terminal":true/);
   assert.match(accepted.stdout, /"responseId":"resp-test"/);
   assert.match(accepted.stdout, /"executionId":"exec-test"/);
