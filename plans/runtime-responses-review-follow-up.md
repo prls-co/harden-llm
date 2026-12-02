@@ -313,7 +313,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
   - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and run `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` against the §9 isolated historical manifest and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and, for EVAL-006, execute the complete historical subshell in §9 whose final command is `check_gate_status`
-  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. In the single-slot historical fixture, the contracts start before each selected frontend build. Both `frontend-ui-package` and `frontend-deterministic` fail their event-order assertion. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
+  - Expected result: Before CLI fixture isolation, the unrelated request fails the fixture assertion. With the current scheduling test and the `48ef14c` manifest, the Go ordering, focused selection and invalid-edge checks pass. Both `frontend-ui-package` and `frontend-deterministic` fail because contracts start first. Against the `84d8215` benchmark implementation, the interval assertion sees 30 ms instead of 65 ms. Against the `939236e` Bash helpers, EVAL-006 sees two zero statuses and exits 1.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
   - Unlocks: P03.S04
