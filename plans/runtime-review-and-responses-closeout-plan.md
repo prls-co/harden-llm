@@ -738,7 +738,7 @@ case "$1" in
 esac
 )
 
-# SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-049
+# EVAL-006 in plans/runtime-responses-review-follow-up.md
 check_gate_status() (
   gateway_case() { return 71; }
   go() {
@@ -987,6 +987,7 @@ Start each phase Pending. Write implementation receipts in section 11 or a scrat
 | 91.1–3 | `087fab4` restores null-aggregate fallback when the only answer is sparse, clears stale decoded fields across opaque variants and makes the pre-gateway poller check explicit in the batch runbook. The public HTTP test failed before the fix and passed after it. Job 92 passed. |
 | 93.1 | `68d73c2` gives the API, parity and observability suites an ordering rule only when the unit suite is already selected. Focused runner and benchmark selections execute the requested suite alone. Multi-task elapsed time spans earliest start to latest finish. The original hard dependency added an unrelated task and reported 30 ms for a 65 ms interval. Job 94 passed. |
 | 95.1–2 | A deliberately failing gateway case and historical released reader returned success in a Bash conditional. The helpers now preserve each failing status; `check_gate_status` tests both paths. The tracked source records the qualified implementation and completed receipts separately. Read the exact-head local/hosted receipt from the Git notes ref named in the follow-up plan. |
+| 96.1–3 | The notes publisher fetches the existing notes ref before appending. A fresh-clone fixture reproduced the rejected push and preserved both receipts with the corrected order. Section 9 of the follow-up plan loads the current injector against the historical helper definitions to reproduce the RED. EVAL-006 owns the shell fault experiment; TEST-049 retains its independently executable Node runner coverage. |
 
 ### 11.2 Historical compatibility receipt
 

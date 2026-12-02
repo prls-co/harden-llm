@@ -310,7 +310,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Why now: Two hosted API timeouts and an unbounded failing fixture need reproducible oracles.
   - Files/surfaces: `scripts/test/run_progress_test.mjs`, `scripts/test/run_test_tier_test.mjs`, `scripts/test/test_resource_measurement_test.mjs`, parent plan §9
   - Requirement link: REQ-008
-  - Verification link: TEST-257, TEST-049, TEST-275
+  - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
   - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and `check_gate_status`
   - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
@@ -323,7 +323,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Why now: Failures distinguish fixture ownership, scheduler ordering and incorrect elapsed-time accounting.
   - Files/surfaces: `scripts/test/run_progress_test.mjs`, `test/test-tiers.json`, `scripts/run-test-tier.mjs`, `scripts/benchmark-test-feedback.mjs`, parent plan §9
   - Requirement link: REQ-008
-  - Verification link: TEST-257, TEST-049, TEST-275
+  - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: GREEN
   - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and `check_gate_status`
   - Expected result: Missing token sends zero calls. Valid CLI sends one. Focused suites run alone. Combined suites start after unit. Benchmark yields 65 ms and 35 ms. Injected exit codes reach the caller.
@@ -336,7 +336,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Why now: A clean, complete checkpoint is the input to final gates.
   - Files/surfaces: Parent plan §11, `scripts/verify-test-tiers.mjs`, both tracked plans
   - Requirement link: REQ-008
-  - Verification link: TEST-049, TEST-279
+  - Verification link: EVAL-006, TEST-279
   - Verification mode: VERIFY
   - Command/procedure: `check_gate_status` and `node scripts/verify-test-tiers.mjs`
   - Expected result: Ten registered fast tasks and a scoped, clean commit.
@@ -365,6 +365,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
 - {id: EVAL-003, purpose: adversarial, metrics: [negative_HTTP, positive_HTTP, extra_replay_dispatches, architecture_violations], thresholds: [502, 200, 0, 0], seeds: [private_TLS_response], runtime_budget: 90s}
 - {id: EVAL-004, purpose: holdout, metrics: [matching_cells, reader_calls, reader_writes, altered_files], thresholds: [9, 0, 0, 0], seeds: [aggregate, valid, conflict], runtime_budget: 5m}
 - {id: EVAL-005, purpose: holdout, metrics: [failed_local_gates, failed_hosted_fast_jobs, distinct_final_SHAs], thresholds: [0, 0, 1], seeds: [committed_candidate], runtime_budget: "30m plus hosted queue"}
+- {id: EVAL-006, purpose: adversarial, metrics: [ordinary_status, historical_reader_status], thresholds: [71, 72], seeds: [injected_gateway_failure, injected_reader_failure], runtime_budget: 30s}
 ```
 
 Use the exact phase commands. For EVAL-001 combine the P00 artifact and codec results. For EVAL-002 combine the two P01 test selections. The thresholds describe behavior; elapsed-time budgets guide scheduling.
@@ -403,7 +404,6 @@ Run from the repository root. Go uses `-count=1`, the default test timeout, scri
 | TEST-257 Headless CLI | integration | REQ-008 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` | Private loopback, inert token and local subprocess. Expect GET 404, zero/one Responses calls and terminal SSE. | 1–15 s |
 | TEST-049 Selected task order | integration | REQ-008 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` | Real manifest and owned fixture processes. Assert focused membership, event order and invalid-edge rejection. | 1–10 s |
 | TEST-275 Elapsed time | unit | REQ-008 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` | Fixed intervals yield 65 and 35 ms. A missing multi-task interval gives an unaccepted measurement. | <2 s |
-| TEST-049 Qualification failure propagation | integration | REQ-008 | `plans/runtime-review-and-responses-closeout-plan.md` | `check_gate_status` | Inject statuses 71 and 72 into the ordinary gateway and historical reader. Both helpers return the original status inside an AND/OR-list. | 2–30 s |
 | TEST-279 Registration | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | Real manifest registers ten fast tasks and passes repository selection checks. | 2–30 s |
 
 ### 7.4 Operator reading
@@ -439,6 +439,18 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
+To reproduce the historical EVAL-006 failure, first load the current harness above. In a subshell, replace its helpers with the definitions from `939236e`, which has no `check_gate_status` function. The current fault injector remains available in that subshell. The outer shell retains the corrected helpers for the matching GREEN command.
+
+```bash
+(
+  source <(git show 939236e:plans/runtime-review-and-responses-closeout-plan.md |
+    awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active && /^\x60\x60\x60$/ {exit} active {print}')
+  check_gate_status
+)
+```
+
+Expect `ordinary=0 history=0` and process status 1 at RED. In the original shell run `check_gate_status` and expect `ordinary=71 history=72` and status 0. The printed temporary archive can be removed after saving the result. Record this evaluation separately from the TEST-049 Node scheduling test.
+
 Before each checkpoint, inspect `git diff --cached --stat`, `git diff --cached --check` and `git diff --cached`. Use explicit paths. After committing, `final_gate` requires a clean tree, runs the four focused Go packages, root/runtime race tests, format, vet and `make test-fast`, then checks whitespace and cleanliness again. Save stdout/stderr with the command exit code in ignored `tmp/test-feedback/runtime-closeout/`. Use a shell with `set -o pipefail` when piping output through `tee`.
 
 For the checkpointed feature branch, push and locate the exact-SHA fast run. Push events ignore docs and plans. If the push did not schedule fast CI, run the dispatch line once. Inspect the fast job as well as the workflow conclusion.
@@ -457,9 +469,10 @@ gh workflow run test-hierarchy.yml --ref "$branch" -f suite=fast
 
 With `run_id` set to that returned ID, run `gh run watch "$run_id" --exit-status`, then `gh run view "$run_id" --json headSha,conclusion,jobs,url`. Compare the exact Git SHA locally, on the remote branch and on the successful fast job. Keep deployment, browser and live-provider acceptance outside this receipt.
 
-After the two gates pass, record the local and hosted task results, cache matrix and all three SHAs in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Write the receipt once for the tested SHA:
+After the two gates pass, record the local and hosted task results, cache matrix and all three SHAs in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Fetch the existing published notes history first, then append the receipt once for the tested SHA. A concurrent non-fast-forward rejection requires reconciling the newer notes history before publishing. Preserve both writers’ receipts.
 
 ```bash
+git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
 git notes --ref=hllm-runtime-closeout add -F tmp/test-feedback/runtime-closeout/final-receipt.json "$candidate"
 git push origin refs/notes/hllm-runtime-closeout
 ```
@@ -488,7 +501,6 @@ git notes --ref=hllm-runtime-closeout show HEAD
 | P03 | REQ-008 | TEST-257 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` |
 | P03 | REQ-008 | TEST-049 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` |
 | P03 | REQ-008 | TEST-275 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` |
-| P03 | REQ-008 | TEST-049 | `plans/runtime-review-and-responses-closeout-plan.md` | `check_gate_status` |
 | P03 | REQ-008 | TEST-279 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` |
 
 ## 11. Execution log template
@@ -506,6 +518,8 @@ The original CLI failure recorded an unauthenticated request of unknown origin. 
 
 Documentation checkpoint `939236e` has an independently recorded receipt. A subsequent handoff commit acquires its own receipt after both gates finish. Read the note for the SHA you intend to use with the §9 commands. An absent note means that handoff is pending. [Documentation checkpoint fast job]( https://github.com/prls-co/harden-llm/actions/runs/46959246965 )
 
+At `2153741`, hosted fast passed, but the shared local 12-CPU host reached a load average above 90. The local `runner-contracts` task exceeded 180 seconds and reported that the fake Docker fixture failed during pre-cleanup volume inventory. Retain that failed run. For the subsequent local qualification, limit BEAM to four schedulers per VM with `ERL_FLAGS="+S 4:4"`. The four manifest CPU slots, all test assertions and task deadlines stay in effect. Hosted fast uses the workflow defaults.
+
 The implementation scope ends at the verified feature branch. Integration services, browsers, live inference and production rollout have separate qualification gates.
 
 ## 12. Appendix: ADR index
@@ -517,4 +531,4 @@ The implementation scope ends at the verified feature branch. Integration servic
 
 ## 13. Consistency check
 
-The RTM covers all eight requirements. Section 7.3 supplies the exact commands and test paths for every row. The four phases contain 20 ordered subtasks and five evaluations. Each behavior change has a preceding failing assertion and a matching passing selection. The operator walkthrough supplements executable coverage. All acceptance thresholds retain their original values.
+The RTM covers all eight requirements. Section 7.3 supplies the exact commands and test paths for every row. The four phases contain 20 ordered subtasks and six evaluations. Each behavior change has a preceding failing assertion and a matching passing selection. The operator walkthrough supplements executable coverage. All acceptance thresholds retain their original values.
