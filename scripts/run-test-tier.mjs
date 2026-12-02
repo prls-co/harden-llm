@@ -54,7 +54,7 @@ export function validateManifest(manifest) {
     if (definition.exclusive !== undefined && typeof definition.exclusive !== "boolean") throw new Error(`resource ${name} has invalid exclusive flag`);
   }
   if (!Array.isArray(manifest.tasks) || manifest.tasks.length === 0) throw new Error("manifest tasks are required");
-  validateTaskGraph(manifest.tasks, manifest.resourceClasses);
+  validateTaskGraph(manifest.tasks, manifest.resourceClasses, { fullManifest: true });
   const seenTestIDs = new Map();
   for (const task of manifest.tasks) {
     if (!Array.isArray(task.testIds) || task.testIds.length === 0) throw new Error(`task ${task.id} has no testIds`);
@@ -90,7 +90,7 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-function validateTaskGraph(tasks, resourceClasses) {
+function validateTaskGraph(tasks, resourceClasses, { fullManifest = false } = {}) {
   const byID = new Map();
   for (const task of tasks) {
     if (!task.id || byID.has(task.id)) throw new Error(`task ID is missing or duplicated: ${task.id ?? ""}`);
@@ -101,13 +101,15 @@ function validateTaskGraph(tasks, resourceClasses) {
     if (!task.cleanupOwner) throw new Error(`task ${task.id} has no cleanupOwner`);
     if (!task.network) throw new Error(`task ${task.id} has no network policy`);
     if (!Array.isArray(task.dependsOn)) throw new Error(`task ${task.id} dependsOn must be an array`);
+    if (task.runAfter !== undefined && !Array.isArray(task.runAfter)) throw new Error(`task ${task.id} runAfter must be an array`);
     if (task.container?.hostResourceIdentity && (!task.container.dockerSocket || !task.container.mountAtHostPath)) {
       throw new Error(`task ${task.id} hostResourceIdentity requires Docker access and the host checkout mount`);
     }
     byID.set(task.id, task);
   }
   for (const task of tasks) {
-    for (const dependency of task.dependsOn) if (!byID.has(dependency)) throw new Error(`task ${task.id} depends on unknown task ${dependency}`);
+    const required = fullManifest ? [...task.dependsOn, ...(task.runAfter ?? [])] : task.dependsOn;
+    for (const dependency of required) if (!byID.has(dependency)) throw new Error(`task ${task.id} depends on unknown task ${dependency}`);
   }
   const visiting = new Set();
   const visited = new Set();
@@ -116,6 +118,7 @@ function validateTaskGraph(tasks, resourceClasses) {
     if (visited.has(task.id)) return;
     visiting.add(task.id);
     for (const dependency of task.dependsOn) visit(byID.get(dependency));
+    for (const id of task.runAfter ?? []) if (byID.has(id)) visit(byID.get(id));
     visiting.delete(task.id);
     visited.add(task.id);
   };
@@ -1455,6 +1458,7 @@ export async function runTasks(tasks, options) {
           continue;
         }
         if ((task.dependsOn ?? []).some((id) => !results.has(id))) continue;
+        if (task.runAfter?.some((id) => byID.has(id) && !results.has(id))) continue;
         if (controller.signal.aborted || firstFailure || !resourceAvailable(task, resourceClasses, state, options.candidateSlots)) continue;
         pending.delete(task.id);
         acquire(task, state);

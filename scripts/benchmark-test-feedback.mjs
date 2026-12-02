@@ -178,13 +178,23 @@ function metricSummary(values) {
 
 export function aggregate(results, { parallel = false, cleanupErrors = [] } = {}) {
   const taskWall = numericValues(results, "wallTimeMs");
-  const wall = taskWall.length === 0 ? [] : [parallel ? Math.max(...taskWall) : taskWall.reduce((total, value) => total + value, 0)];
+  let wall = [];
+  if (parallel && results.length > 1) {
+    if (results.every(({ startedAtMs, endedAtMs }) =>
+      Number.isFinite(startedAtMs) && Number.isFinite(endedAtMs) && endedAtMs >= startedAtMs)) {
+      const firstStart = Math.min(...results.map((result) => result.startedAtMs));
+      const lastEnd = Math.max(...results.map((result) => result.endedAtMs));
+      wall = [lastEnd - firstStart];
+    }
+  } else if (taskWall.length) {
+    wall = [taskWall.reduce((total, value) => total + value, 0)];
+  }
   const rss = numericValues(results, "peakRssMiB");
   const cpu = numericValues(results, "cpuMs");
   const failureCount = results.filter((result) => result.status !== 0).length;
   const cleanupCount = results.filter((result) => result.cleanupError).length + cleanupErrors.length;
   return {
-    accepted: failureCount === 0 && cleanupCount === 0 && taskWall.length === results.length && taskWall.length > 0,
+    accepted: failureCount === 0 && cleanupCount === 0 && taskWall.length === results.length && wall.length > 0,
     sampleCount: results.length,
     wallTimeMs: { p50: percentile(wall, 0.5), p95: percentile(wall, 0.95), max: wall.length ? Math.max(...wall) : null },
     peakRssMiB: { max: rss.length ? Math.max(...rss) : null },

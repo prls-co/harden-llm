@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { main, watchProcessSignals, resourceCleanupOptions, resolvedCommand, runCommand, runTasks, validateManifest, writeRunReport } from "../run-test-tier.mjs";
+import { main, selectTasks, watchProcessSignals, resourceCleanupOptions, resolvedCommand, runCommand, runTasks, validateManifest, writeRunReport } from "../run-test-tier.mjs";
 
 const TEST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const fixtureSource = `
@@ -653,13 +653,34 @@ test("refuses an oversized diagnostic report without leaving a partial artifact"
   await assert.rejects(fs.stat(reportPath), { code: "ENOENT" });
 });
 
-test("TEST-049 fast Go suites reuse the unit build before their timed runs", async () => {
+test("TEST-049 fast Go suites reuse the unit build and can run independently", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
-  for (const id of ["go-parity", "go-api", "go-observability"]) {
-    const task = manifest.tasks.find((entry) => entry.id === id);
-    assert.ok(task?.requiredFor.includes("fast"), `fast gate must execute ${id}`);
-    assert.ok(task.dependsOn.includes("go-unit"), `${id} must start after the shared Go unit build`);
+  const data = await fixture();
+  const suites = ["go-parity", "go-api", "go-observability"];
+  const fast = selectTasks(manifest, "fast");
+  const tasks = [...suites, "go-unit"].map((id) => {
+    const selected = fast.find((entry) => entry.id === id);
+    assert.ok(selected, `fast gate must execute ${id}`);
+    assert.deepEqual(selectTasks(manifest, id).map((entry) => entry.id), [id], `focused ${id}`);
+    return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
+  });
+  const result = await runFixture(data, tasks);
+  assert.ok(result.accepted, JSON.stringify(result.firstFailure));
+  const records = await events(data);
+  for (const id of suites) {
+    assert.ok(interval(records, "go-unit").end < interval(records, id).start, id);
   }
+});
+
+test("TEST-049 fast Go suites reject invalid scheduling edges", async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  const task = manifest.tasks.find((entry) => entry.id === "go-unit");
+  task.runAfter = "go-api";
+  assert.throws(() => validateManifest(manifest), /runAfter.*array/);
+  task.runAfter = ["unknown-suite"];
+  assert.throws(() => validateManifest(manifest), /unknown-suite/);
+  task.runAfter = ["go-api"];
+  assert.throws(() => validateManifest(manifest), /cycle/);
 });
 
 test("browser-free frontend tasks use process-owned HTTP ports", async () => {
