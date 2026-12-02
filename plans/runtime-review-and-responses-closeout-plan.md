@@ -993,6 +993,7 @@ Start each phase Pending. Write implementation receipts in section 11 or a scrat
 | 99.1–2 | Under `core.autocrlf=input`, default hashing normalized the CRLF JSON fixture. The publisher disables filters and preserves its original bytes, including an absent final newline. P03.S03 identifies the reversed start order and both failing one-slot subtests. |
 | 100.1 | The retained output for the `48ef14c` manifest shows both Go test groups passing and both frontend subtests failing. P03.S03 attributes those observations to that manifest and identifies the separate benchmark and shell baselines. |
 | 101.1 | The P03.S03 replay block reconstructs the unrelated GET against the old `3b63dbc` CLI fixture and runs the current interval assertion against the `84d8215` benchmark. It independently checks exit 1 and the expected missing-bearer, frontend-order and 30-versus-65 ms signatures. The current checkout executes the same Node selections for GREEN. |
+| 102.1 | The replay checks both Go group passes, both frontend event-order assertion messages, exact suite pass/fail counts and zero skipped/cancelled cases. A distinct fixture-process failure produced the same subtest names and counts but the replay rejected it. The intended historical run passed the evidence checks. |
 
 ### 11.2 Historical compatibility receipt
 

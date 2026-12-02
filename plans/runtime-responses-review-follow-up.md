@@ -439,7 +439,7 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
-For P03.S03, run this block from the repository root. It combines the current regressions with the specific unfixed source they exercise. The CLI fixture comes from `3b63dbc`; insert one GET with a bounded signal before its credential checks. The original request handler sees missing authorization and expects its synthetic bearer. The runner uses the `48ef14c` manifest, where Go selection already passes and each frontend ordering edge fails. The benchmark uses the current interval assertion with only its implementation taken from `84d8215`. Each Node command must exit 1; the complete block exits 0 after matching all three failure signatures. The printed directory contains the three logs. For GREEN execute the same Node commands from the current checkout as listed in P03.S04.
+For P03.S03, run this block from the repository root. It combines the current regressions with the specific unfixed source they exercise. The CLI fixture comes from `3b63dbc`; insert one GET with a bounded signal before its credential checks. The original request handler sees missing authorization and expects its synthetic bearer. The runner uses the `48ef14c` manifest, where Go selection already passes and each frontend ordering edge fails. The benchmark uses the current interval assertion with only its implementation taken from `84d8215`. Each Node command must exit 1 with its exact pass/fail population and zero skipped or cancelled cases. The two Go groups must pass and each frontend failure must report its event-order assertion. The complete block exits 0 only after matching the three historical regressions. The printed directory contains the three logs. For GREEN execute the same Node commands from the current checkout as listed in P03.S04.
 
 ```bash
 (
@@ -463,21 +463,32 @@ path.write_text(source.replace(anchor, stimulus + anchor))
 PY
 
   expect_red() {
-    local log=$1 status=0
-    shift
+    local log=$1 passes=$2 failures=$3 status=0
+    shift 3
     "$@" > "$log" 2>&1 || status=$?
     cat "$log"
     test "$status" -eq 1
+    grep -Fxq "# pass $passes" "$log"
+    grep -Fxq "# fail $failures" "$log"
+    grep -Fxq "# skipped 0" "$log"
+    grep -Fxq "# cancelled 0" "$log"
   }
 
-  expect_red cli.log node --test scripts/test/run_progress_test.mjs
+  expect_red cli.log 6 1 node --test scripts/test/run_progress_test.mjs
   grep -Fq '+ undefined' cli.log
-  grep -Fq 'Bearer fixture-api-token' cli.log
-  expect_red ordering.log node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs
-  grep -Eq 'not ok [0-9]+ - frontend-ui-package' ordering.log
-  grep -Eq 'not ok [0-9]+ - frontend-deterministic' ordering.log
-  expect_red interval.log node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs
+  grep -Eq "^[[:space:]]*expected: 'Bearer fixture-api-token'$" cli.log
+  expect_red ordering.log 2 3 node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs
+  grep -Eq '^ok [0-9]+ - TEST-049 fast Go suites reuse the unit build and can run independently$' ordering.log
+  grep -Eq '^ok [0-9]+ - TEST-049 fast Go suites reject invalid scheduling edges$' ordering.log
+  for build in frontend-ui-package frontend-deterministic; do
+    grep -Eq "^[[:space:]]*not ok [0-9]+ - $build$" ordering.log
+    # Only the event-order assertion uses the bare build ID as its error.
+    grep -Eq "^[[:space:]]*error: '$build'$" ordering.log
+  done
+  expect_red interval.log 0 1 node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs
   grep -Fq '30 !== 65' interval.log
+  grep -Eq '^[[:space:]]*expected: 65$' interval.log
+  grep -Eq '^[[:space:]]*actual: 30$' interval.log
 )
 ```
 
