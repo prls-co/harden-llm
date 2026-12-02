@@ -312,7 +312,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Requirement link: REQ-008
   - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
-  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and, for EVAL-006, execute the complete historical subshell in §9 whose final command is `check_gate_status`
+  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and run `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` against the §9 isolated historical manifest and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and, for EVAL-006, execute the complete historical subshell in §9 whose final command is `check_gate_status`
   - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds, selects extra suites, or runs its contract tests alongside Phoenix compilation. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
@@ -439,6 +439,19 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
+For the frontend-order RED in P03.S03, put the current runner and regression in a temporary directory with only the manifest replaced by the version from `48ef14c`. Run from the repository root. Expect both `frontend-ui-package` and `frontend-deterministic` subtests to fail on their event-order assertion, with Node status 1. Each subtest makes one build compete with the ready contracts for the next slot. For GREEN, run the identical Node command from the repository root against the current manifest. Both subtests pass.
+
+```bash
+(
+  set -euo pipefail
+  scratch_order=$(mktemp -d)
+  git archive HEAD scripts test | tar -x -C "$scratch_order"
+  git show 48ef14c:test/test-tiers.json > "$scratch_order/test/test-tiers.json"
+  cd "$scratch_order"
+  node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs
+)
+```
+
 To reproduce the historical EVAL-006 failure, first load the current harness above. In a subshell, replace its helpers with the definitions from `939236e`, which has no `check_gate_status` function. The current fault injector remains available in that subshell. The outer shell retains the corrected helpers for the matching GREEN command.
 
 ```bash
@@ -473,11 +486,12 @@ After the two gates pass, record the local and hosted task results, cache matrix
 
 ```bash
 git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
-git notes --ref=hllm-runtime-closeout add -F tmp/test-feedback/runtime-closeout/final-receipt.json "$candidate"
+receipt_blob=$(git hash-object -w -- tmp/test-feedback/runtime-closeout/final-receipt.json)
+git notes --ref=hllm-runtime-closeout add -C "$receipt_blob" "$candidate"
 git push origin refs/notes/hllm-runtime-closeout
 ```
 
-If another publisher advances the ref between fetch and push, keep the local note. Run this block from the same checkout with the original `candidate` variable. It fetches the newer notes into a separate ref, merges distinct receipts, checks all remote note/object pairs and compares the local candidate receipt byte for byte. A second concurrent push can require the same recovery again.
+The blob retains the original receipt bytes, including the presence or absence of a final newline. If another publisher advances the ref between fetch and push, keep the local note. Run this block from the same checkout with the original `candidate` variable. It fetches the newer notes into a separate ref, merges distinct receipts, checks all remote note/object pairs and compares the local candidate receipt byte for byte. A second concurrent push can require the same recovery again.
 
 ```bash
 (
