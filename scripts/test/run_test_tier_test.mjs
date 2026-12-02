@@ -653,6 +653,15 @@ test("refuses an oversized diagnostic report without leaving a partial artifact"
   await assert.rejects(fs.stat(reportPath), { code: "ENOENT" });
 });
 
+test("TEST-049 fast Go suites reuse the unit build before their timed runs", async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  for (const id of ["go-parity", "go-api", "go-observability"]) {
+    const task = manifest.tasks.find((entry) => entry.id === id);
+    assert.ok(task?.requiredFor.includes("fast"), `fast gate must execute ${id}`);
+    assert.ok(task.dependsOn.includes("go-unit"), `${id} must start after the shared Go unit build`);
+  }
+});
+
 test("browser-free frontend tasks use process-owned HTTP ports", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
   for (const id of ["frontend-deterministic", "frontend-async", "frontend-pagination-asset-check"]) {
