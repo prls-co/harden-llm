@@ -128,12 +128,16 @@ func (record *CallRecord) accountAttempt(accumulator *accounting.ProviderAccumul
 // attempt follows the parent deadline after accounting and admission.
 func (run *executionRun) finalizeAttempt(observation attemptObservation, result ProviderResult, failure error, number int, needsRepairInput bool) (error, retry.Classification, string) {
 	var raw, repairInput string
-	if failure != nil && retry.Classify(failure, run.config.Policy).Category == retry.CategoryParse && !inferenceUnconfirmed(failure) {
+	classification := retry.Classify(failure, run.config.Policy)
+	if failure != nil && classification.Category == retry.CategoryParse && !inferenceUnconfirmed(failure) {
 		var replacementErr error
 		raw, repairInput, replacementErr = extractParseEvidence(run.ctx, run.config.Now, result, failure, needsRepairInput)
 		if replacementErr != nil {
 			failure = replacementErr
 		}
+		// Encoding repair input may call user code. Capture its outcome
+		// before notifying observers, which cannot initiate a new attempt.
+		classification = retry.Classify(failure, run.config.Policy)
 	}
 	observation.finishProvider(result.ProviderDispatched, failure)
 	run.record.AssistantText = ""
@@ -144,8 +148,8 @@ func (run *executionRun) finalizeAttempt(observation attemptObservation, result 
 	}
 	if contextErr := executionContextError(run.ctx, run.config.Now()); contextErr != nil {
 		failure = executionContextFailure(failure, contextErr)
+		classification = retry.Classify(failure, run.config.Policy)
 	}
-	classification := retry.Classify(failure, run.config.Policy)
 	if inferenceUnconfirmed(failure) {
 		classification.Retryable = false
 	} else if classification.Category == retry.CategoryParse && raw != "" && run.record.ParseFailureEvidence.Attempt == 0 {

@@ -200,10 +200,17 @@ type attemptOutcomeObserver struct {
 	NoopObserver
 	provider, attempt   error
 	providers, attempts int
+	onProviderFinish    func()
 }
 
 func (o *attemptOutcomeObserver) StartProvider(ctx context.Context, _ ExecutionTarget, _ string) (context.Context, func(bool, error)) {
-	return ctx, func(_ bool, err error) { o.providers++; o.provider = err }
+	return ctx, func(_ bool, err error) {
+		o.providers++
+		o.provider = err
+		if o.onProviderFinish != nil {
+			o.onProviderFinish()
+		}
+	}
 }
 
 func (o *attemptOutcomeObserver) StartAttempt(ctx context.Context, _ ExecutionTarget, _ string, _ int) (context.Context, func(error)) {

@@ -475,11 +475,13 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 	t.Parallel()
 	encodingErr := errors.New("fixture encoding failure")
 	changedParse := &retry.ProviderError{Category: retry.CategoryParse}
+	terminal := &retry.ProviderError{Category: retry.CategoryOther}
 	for _, tc := range []struct {
 		name                                string
 		planned, schemaFailure, failMarshal bool
 		providerError                       error
 		onMarshal                           func()
+		onProviderFinish                    func()
 		cancel                              bool
 		wantMarshals, wantDispatches        int
 	}{
@@ -489,6 +491,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 		{name: "schema rejected object", planned: true, schemaFailure: true, wantMarshals: 1, wantDispatches: 2},
 		{name: "partial object for provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse}, wantMarshals: 1, wantDispatches: 2},
 		{name: "provider deadline during encoding", planned: true, providerError: changedParse, onMarshal: func() { changedParse.Err = context.DeadlineExceeded }, wantMarshals: 1, wantDispatches: 1},
+		{name: "provider observer cannot initiate repair", planned: true, providerError: terminal, onProviderFinish: func() { terminal.Category = retry.CategoryParse }, wantDispatches: 1},
 		{name: "required encoder fails", planned: true, schemaFailure: true, failMarshal: true, wantMarshals: 1, wantDispatches: 1},
 		{name: "canceled provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, cancel: true, wantDispatches: 1},
 		{name: "uncertain provider parse", planned: true, providerError: uncertainEffectError{&retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, true}, wantDispatches: 1},
@@ -510,7 +513,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 				executor.beforeExecute = cancel
 			}
 			call := decisionCall()
-			observer := &attemptOutcomeObserver{}
+			observer := &attemptOutcomeObserver{onProviderFinish: tc.onProviderFinish}
 			call.Observer = observer
 			policy := retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}}
 			if tc.planned {
@@ -527,6 +530,9 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 					record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost || ctx.Err() != nil {
 					t.Fatalf("err=%v attempt=%+v cost=%+v writes=%d", err, record.Attempts[0], record.Accounting.Provider.Cost, cache.writes)
 				}
+			}
+			if tc.onProviderFinish != nil && (err == nil || record.Attempts[0].Category != retry.CategoryOther || record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost) {
+				t.Fatalf("observer changed terminal attempt: err=%v attempt=%+v writes=%d", err, record.Attempts[0], cache.writes)
 			}
 			if tc.failMarshal {
 				var providerSpan, attemptSpan *retry.ProviderError
