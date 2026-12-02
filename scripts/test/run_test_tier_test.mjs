@@ -683,6 +683,26 @@ test("TEST-049 fast Go suites reject invalid scheduling edges", async () => {
   assert.throws(() => validateManifest(manifest), /cycle/);
 });
 
+test("TEST-049 fast runner contracts follow the selected Phoenix builds", async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  const data = await fixture();
+  const fast = selectTasks(manifest, "fast");
+  const buildIDs = ["frontend-ui-package", "frontend-deterministic"];
+  const contracts = fast.find((entry) => entry.id === "runner-contracts");
+  const focused = selectTasks(manifest, contracts.id);
+  assert.ok(buildIDs.every((id) => !focused.some((entry) => entry.id === id)));
+  const tasks = [contracts.id, "go-unit", ...buildIDs].map((id) => {
+    const selected = fast.find((entry) => entry.id === id);
+    return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
+  });
+  const result = await runFixture(data, tasks);
+  assert.ok(result.accepted, JSON.stringify(result.firstFailure));
+  const records = await events(data);
+  for (const id of buildIDs) {
+    assert.ok(interval(records, id).end < interval(records, contracts.id).start, id);
+  }
+});
+
 test("browser-free frontend tasks use process-owned HTTP ports", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
   for (const id of ["frontend-deterministic", "frontend-async", "frontend-pagination-asset-check"]) {
