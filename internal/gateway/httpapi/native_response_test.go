@@ -126,6 +126,10 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"type":"extension","text":null}]}]}`
 		checkNativeAggregateRejected(t, body, wire)
 	})
+	t.Run("invalid reasoning role", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"text":"why"}],"role":null}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
 	t.Run("unsolicited search without a message", func(t *testing.T) {
 		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "]}"
 		checkNativeAggregateRejected(t, body, wire)
@@ -153,6 +157,7 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		{"reasoning", []string{reasoning}, false},
 		{"omitted summary", []string{`{"type":"reasoning"}`}, false},
 		{"optional summary fields", []string{`{"type":"reasoning","summary":[{"text":"why"},{"type":"summary_text"},{"vendor":"keep"}]}`}, false},
+		{"case-sensitive summary extensions", []string{`{"type":"reasoning","summary":[{"text":"why","Type":42,"TEXT":false}]}`}, false},
 		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
 		{"with extension", []string{reasoning, opaque}, false},
 		{"existing message", []string{reasoning, message}, true},
@@ -175,10 +180,14 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 			}
 			for i := 0; i < messageIndex; i++ {
 				var want, got map[string]any
-				if err := json.Unmarshal([]byte(tc.items[i]), &want); err != nil {
+				original := json.NewDecoder(strings.NewReader(tc.items[i]))
+				original.UseNumber()
+				if err := original.Decode(&want); err != nil {
 					t.Fatal(err)
 				}
-				if err := json.Unmarshal(buffered.Items[i], &got); err != nil {
+				delivered := json.NewDecoder(bytes.NewReader(buffered.Items[i]))
+				delivered.UseNumber()
+				if err := delivered.Decode(&got); err != nil {
 					t.Fatal(err)
 				}
 				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(native[i], want) {

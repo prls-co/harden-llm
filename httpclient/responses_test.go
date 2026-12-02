@@ -37,13 +37,14 @@ func TestResponsesClientContract(t *testing.T) {
 			t.Errorf("request changed: %#v", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"resp_x","object":"response","created_at":1,"status":"completed","model":"test-model","extra":true,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"summary"}]},{"type":"message","content":[{"type":"output_text","text":"{}"}]}],"output_text":null,"parallel_tool_calls":false,"harden":{}}`)
+		io.WriteString(w, `{"id":"resp_x","object":"response","created_at":1,"status":"completed","model":"test-model","extra":true,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"summary","Type":42},{"TEXT":"extension","type":"extension_part"}]},{"type":"message","content":[{"type":"output_text","text":"{}"}]}],"output_text":null,"parallel_tool_calls":false,"harden":{}}`)
 	})
 	got, err := client.Responses(context.Background(), input)
 	if err != nil {
 		t.Fatalf("Responses: %v", err)
 	}
-	if len(got.Output) != 2 || len(got.Output[0].Summary) != 1 || got.Output[0].Summary[0].Text != "summary" || got.OutputText != "{}" || got.Model != "test-model" || len(got.Harden) == 0 || calls.Load() != 1 {
+	wantSummary := []ResponseSummaryPart{{Type: "summary_text", Text: "summary"}, {Type: "extension_part"}}
+	if len(got.Output) != 2 || !reflect.DeepEqual(got.Output[0].Summary, wantSummary) || got.OutputText != "{}" || got.Model != "test-model" || len(got.Harden) == 0 || calls.Load() != 1 {
 		t.Fatalf("result=%+v calls=%d", got, calls.Load())
 	}
 }

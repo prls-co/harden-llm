@@ -74,11 +74,27 @@ func responsesMetadataOnly(items []any) bool {
 				return false
 			}
 		}
-		if strings.TrimSpace(kind) == "" || !stringWhenPresent(item, "id") || !hasOptionalStrings(item, "status") {
+		if strings.TrimSpace(kind) == "" || !stringsWhenPresent(item, "id", "role", "call_id", "name", "arguments") || !hasOptionalStrings(item, "status") {
+			return false
+		}
+		if content := item["content"]; content != nil && !objectArray(content) {
 			return false
 		}
 	}
 	return len(items) > 0
+}
+
+func objectArray(value any) bool {
+	items, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, value := range items {
+		if objectValue(value) == nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validReasoningSummary(item map[string]any) bool {
@@ -92,16 +108,20 @@ func validReasoningSummary(item map[string]any) bool {
 	}
 	for _, rawPart := range parts {
 		part := objectValue(rawPart)
-		if part == nil || !stringWhenPresent(part, "type") || !stringWhenPresent(part, "text") {
+		if part == nil || !stringsWhenPresent(part, "type", "text") {
 			return false
 		}
 	}
 	return true
 }
 
-func stringWhenPresent(object map[string]any, key string) bool {
-	value, present := object[key]
-	return !present || isString(value)
+func stringsWhenPresent(object map[string]any, keys ...string) bool {
+	for _, key := range keys {
+		if value, present := object[key]; present && !isString(value) {
+			return false
+		}
+	}
+	return true
 }
 
 func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {

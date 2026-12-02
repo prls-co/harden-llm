@@ -61,6 +61,24 @@ type ResponseSummaryPart struct {
 	Text string `json:"text"`
 }
 
+// UnmarshalJSON reads the two case-sensitive wire fields. Other spellings are
+// provider extensions and may contain values of any JSON type.
+func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if raw, ok := fields["type"]; ok {
+		if err := json.Unmarshal(raw, &part.Type); err != nil {
+			return err
+		}
+	}
+	if raw, ok := fields["text"]; ok {
+		return json.Unmarshal(raw, &part.Text)
+	}
+	return nil
+}
+
 type ResponseOutputItem struct {
 	Summary []ResponseSummaryPart   `json:"summary,omitempty"`
 	ID      string                  `json:"id"`
