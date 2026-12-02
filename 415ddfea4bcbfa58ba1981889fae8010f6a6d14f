@@ -1,0 +1,163 @@
+{
+  "verifiedAt": "2026-12-02T20:47:55.281478+00:00",
+  "branch": "fix/runtime-responses-closeout",
+  "localHead": "415ddfea4bcbfa58ba1981889fae8010f6a6d14f",
+  "remoteHead": "415ddfea4bcbfa58ba1981889fae8010f6a6d14f",
+  "hostedHead": "415ddfea4bcbfa58ba1981889fae8010f6a6d14f",
+  "hostedRun": "https://github.com/prls-co/harden-llm/actions/runs/46966372134",
+  "fastJob": "https://github.com/prls-co/harden-llm/actions/runs/46966372134/job/143768462399",
+  "suite": "fast",
+  "localLog": "tmp/test-feedback/runtime-closeout/p06-415ddfe.log",
+  "localAndHostedReports": [
+    {
+      "path": "tmp/test-feedback/runner-1796244455310-3943481-31109c8a50e02efa.json",
+      "sha256": "abbc27b3fecaa9355d490fbc78a8ed4cf1da0043f64d98c62ea75bf572ba641a",
+      "manifestSha256": "a490e32179a54e778fc176affdde7f7ab0b41e9592acbd8b2c6fe30dea85b3a7",
+      "seed": 104729,
+      "tasks": {
+        "go-static": 10659,
+        "runner-contracts": 77131,
+        "go-unit": 22762,
+        "go-parity": 8972,
+        "go-api": 22938,
+        "go-observability": 22653,
+        "frontend-ui-package": 65610,
+        "frontend-deterministic": 170887,
+        "client-core": 848,
+        "run-progress-client": 1303
+      }
+    },
+    {
+      "path": "tmp/test-feedback/runtime-closeout/hosted-415ddfe/runner-1796244407969-2606-c238f9a8f2030fdb.json",
+      "sha256": "b43c766b2b5e51200b3bfdd6acdd36a733ebad8d93d1a0284d61af449a8b2477",
+      "manifestSha256": "a490e32179a54e778fc176affdde7f7ab0b41e9592acbd8b2c6fe30dea85b3a7",
+      "seed": 104729,
+      "tasks": {
+        "go-static": 81249,
+        "runner-contracts": 30250,
+        "go-unit": 103746,
+        "go-parity": 10090,
+        "go-api": 16731,
+        "go-observability": 15969,
+        "frontend-ui-package": 120185,
+        "frontend-deterministic": 169006,
+        "client-core": 289,
+        "run-progress-client": 840
+      }
+    }
+  ],
+  "focusedPackages": 4,
+  "racePackages": 2,
+  "controllerTests": 42,
+  "format": "pass",
+  "lint": "pass",
+  "diffCheck": "pass",
+  "worktree": "clean",
+  "history": {
+    "fixtureOrder": [
+      "aggregate",
+      "valid",
+      "conflict"
+    ],
+    "writerFileSha256": {
+      "old-write": [
+        "365a464878b481ae14d5487c3a84b38d2dc5492feea47d1e85eded74bfc5e337",
+        "3cb5160bd3643a11cfeebf3770101ae532b63510607261f206a989847d6f956f",
+        "2b94f3b3f22418150ab6fbbc9e9743e4f22e845e6df82e510c72d5a46764f5f5"
+      ],
+      "candidate-write": [
+        "3ccbe90373732594921c4d6a7b7bbd06dbf5c6f6794acd4c93adc9671052fe65",
+        "0b896b9ba1ddaf36eb0091a1e5a5f4321ee081baebeec4ed7bd50ced7a775775",
+        "2dc1da5f5e5a099d479231b05dfd7ae26fd11835fef7ef262fa398a3736b5c09"
+      ]
+    },
+    "readers": {
+      "base-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "365a464878b481ae14d5487c3a84b38d2dc5492feea47d1e85eded74bfc5e337"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "3cb5160bd3643a11cfeebf3770101ae532b63510607261f206a989847d6f956f"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "2b94f3b3f22418150ab6fbbc9e9743e4f22e845e6df82e510c72d5a46764f5f5"
+        }
+      ],
+      "candidate-read": [
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "365a464878b481ae14d5487c3a84b38d2dc5492feea47d1e85eded74bfc5e337"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "3cb5160bd3643a11cfeebf3770101ae532b63510607261f206a989847d6f956f"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "2b94f3b3f22418150ab6fbbc9e9743e4f22e845e6df82e510c72d5a46764f5f5"
+        }
+      ],
+      "rollback-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "3ccbe90373732594921c4d6a7b7bbd06dbf5c6f6794acd4c93adc9671052fe65"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "0b896b9ba1ddaf36eb0091a1e5a5f4321ee081baebeec4ed7bd50ced7a775775"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "2dc1da5f5e5a099d479231b05dfd7ae26fd11835fef7ef262fa398a3736b5c09"
+        }
+      ]
+    }
+  },
+  "scope": "feature-branch qualification",
+  "localToolchainControls": {
+    "ERL_FLAGS": "+S 4:4",
+    "manifestCpuSlots": 4
+  },
+  "targetedFailureInjection": {
+    "gatewayExit": 71,
+    "historicalReaderExit": 72,
+    "test": "EVAL-006"
+  },
+  "previousLocalFailures": [
+    {
+      "head": "48ef14c1ca4c16e2a4efd7f586e53d1e48b33fcc",
+      "task": "runner-contracts",
+      "wallTimeMs": 180154,
+      "timedOut": true
+    },
+    {
+      "head": "21537415462da6dd5b97f4b271093cb0521591bf",
+      "task": "runner-contracts",
+      "wallTimeMs": 180100,
+      "timedOut": true,
+      "cleanupCase": "TEST-272",
+      "focusedControl": "p06-lifecycle-stuck-control.log"
+    }
+  ]
+}
