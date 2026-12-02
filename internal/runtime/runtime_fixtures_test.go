@@ -188,8 +188,8 @@ func validateOKTrue(value any) error {
 
 func recoveryStageOrder() []string {
 	return []string{
-		StageOriginalGenerate, StageOriginalRepairInitial, StageOriginalRepairEscalate,
-		StageRerunGenerate, StageRerunRepairInitial, StageRerunRepairEscalate,
+		"original.generate", "original.repair.initial", "original.repair.escalation",
+		"rerun.generate", "rerun.repair.initial", "rerun.repair.escalation",
 	}
 }
 

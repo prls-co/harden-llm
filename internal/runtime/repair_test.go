@@ -457,12 +457,16 @@ func TestRecoveryIntegrityAccounting(t *testing.T) {
 }
 
 type countedRepairOutput struct {
-	count int
-	err   error
+	count     int
+	err       error
+	onMarshal func()
 }
 
 func (probe *countedRepairOutput) MarshalJSON() ([]byte, error) {
 	probe.count++
+	if probe.onMarshal != nil {
+		probe.onMarshal()
+	}
 	return []byte("false"), probe.err
 }
 
@@ -470,10 +474,12 @@ func (probe *countedRepairOutput) MarshalJSON() ([]byte, error) {
 func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 	t.Parallel()
 	encodingErr := errors.New("fixture encoding failure")
+	changedParse := &retry.ProviderError{Category: retry.CategoryParse}
 	for _, tc := range []struct {
 		name                                string
 		planned, schemaFailure, failMarshal bool
 		providerError                       error
+		onMarshal                           func()
 		cancel                              bool
 		wantMarshals, wantDispatches        int
 	}{
@@ -482,6 +488,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 		{name: "non parse failure", planned: true, providerError: errors.New("fixture failure"), wantDispatches: 1},
 		{name: "schema rejected object", planned: true, schemaFailure: true, wantMarshals: 1, wantDispatches: 2},
 		{name: "partial object for provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse}, wantMarshals: 1, wantDispatches: 2},
+		{name: "provider deadline during encoding", planned: true, providerError: changedParse, onMarshal: func() { changedParse.Err = context.DeadlineExceeded }, wantMarshals: 1, wantDispatches: 1},
 		{name: "required encoder fails", planned: true, schemaFailure: true, failMarshal: true, wantMarshals: 1, wantDispatches: 1},
 		{name: "canceled provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, cancel: true, wantDispatches: 1},
 		{name: "uncertain provider parse", planned: true, providerError: uncertainEffectError{&retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, true}, wantDispatches: 1},
@@ -489,7 +496,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			probe := &countedRepairOutput{}
+			probe := &countedRepairOutput{onMarshal: tc.onMarshal}
 			if tc.failMarshal {
 				probe.err = errors.Join(encodingErr, &retry.ProviderError{Category: retry.CategoryParse})
 			}
@@ -514,6 +521,12 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 			if probe.count != tc.wantMarshals || executor.executes != tc.wantDispatches || len(record.Attempts) != tc.wantDispatches ||
 				record.ParseFailureEvidence.Attempt != 0 || record.Accounting.Provider.Usage.TotalTokens() != int64(10*tc.wantDispatches) {
 				t.Fatalf("marshals=%d dispatches=%d attempts=%d raw=%t tokens=%d err=%v", probe.count, executor.executes, len(record.Attempts), record.ParseFailureEvidence.Attempt != 0, record.Accounting.Provider.Usage.TotalTokens(), err)
+			}
+			if probe.onMarshal != nil {
+				if !errors.Is(err, context.DeadlineExceeded) || record.Attempts[0].Category != retry.CategoryTimeout || record.Attempts[0].Retryable ||
+					record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost || ctx.Err() != nil {
+					t.Fatalf("err=%v attempt=%+v cost=%+v writes=%d", err, record.Attempts[0], record.Accounting.Provider.Cost, cache.writes)
+				}
 			}
 			if tc.failMarshal {
 				var providerSpan, attemptSpan *retry.ProviderError
