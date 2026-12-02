@@ -4,9 +4,9 @@
 
 | Project | Version | Owners | Date | Document ID |
 | --- | --- | --- | --- | --- |
-| Harden LLM | 1.0 | Go runtime, gateway and release maintainers | 2026-12-02 | PLAN-HLLM-RUNTIME-REVIEW-FOLLOW-UP |
+| Harden LLM | 1.1 | Go runtime, gateway and release maintainers | 2026-12-02 | PLAN-HLLM-RUNTIME-REVIEW-FOLLOW-UP |
 
-**Starting decision.** The initial review called for holding the remaining edits for scoped commits. Branch `fix/runtime-responses-closeout` starts this follow-up at `aebfc03b429cfd9609eccb0811ead82a36636964`. Reviews 79–81 identified four implementation defects and one test-oracle defect. The operator documentation and release-receipt edits were local at that checkpoint. This plan specifies how to finish them and qualify the final commit. The original plan, `plans/runtime-review-and-responses-closeout-plan.md`, contains the executable historical-cache probe.
+**Complete on the feature branch.** The review began at `aebfc03`. It found a changed trace format, an extra paid retry, an unreliable stage-name oracle and Responses that could be cached but could not be delivered. All four follow-up phases and all seven phases of `plans/runtime-review-and-responses-closeout-plan.md` are complete. Section 11 identifies the qualified implementation commit. The branch includes the source, both plans and the historical-cache harness. Production promotion requires a separate release decision.
 
 ## 2. Design consensus and trade-offs
 
@@ -22,7 +22,7 @@
 
 - **Users and value.** Trace readers need stable field names. Go callers need accurate terminal errors and provider accounting. Responses clients need usable typed JSON and consistent streamed output. Operators need a reversible rollout with attributable evidence.
 - **Existing work.** From base `60f11b6`, `2bdfe54` fixed traceability discovery, `849246d` restored public error, cache preflight and output-type contracts, `87d59f9` addressed aggregate projection, parsed-only search and unfinished items, and `aebfc03` restored the gateway import boundary. Preserve their regression tests.
-- **Business goal and metrics.** Avoid an extra paid attempt and avoid caching unusable answers. Require the four regression cases, independent checks of all six stage strings, all nine historical reader outcomes, and green local and hosted gates on one final SHA.
+- **Business goal and metrics.** Avoid an extra paid attempt and avoid caching unusable answers. Require the fresh, replay and typed-client regressions, independent checks of all six stage strings, all nine historical reader outcomes, and green local and hosted gates on one final SHA.
 - **Scope.** Runtime diagnostics and recovery, native Responses normalization and admission, tests, existing operator docs and evidence. Excluded work includes migrations, provider calls over the public internet, browser testing, image publishing and deployment.
 - **Dependencies and assumptions.** Both plan files must be available in the checkout. Historical Git objects, dependency caches, loopback TLS, pinned toolchains and access to the branch’s hosted workflow are required. Each fixture uses synthetic data and its own store.
 
@@ -37,7 +37,7 @@
 | REQ-005 | int | Aggregate-only reasoning metadata delivered to the typed Responses client has a usable summary shape. Malformed fresh results fail before caching. Malformed retained rows fail integrity checks with zero new dispatches or writes. Valid summaries and opaque extensions survive. |
 | REQ-006 | data | The three historical writer/reader combinations produce the nine statuses in section 8. Each reader preserves the stored bytes and performs zero provider calls and zero writes. |
 | REQ-007 | int | Operator instructions identify coherent gateway and worker images, staged readiness and rollback. Historical matrix, local, hosted and release evidence identify their actual source commits. |
-| REQ-008 | nfr | Every review finding has a recorded disposition. The final tracked source, local fast/race results, hosted fast result and feature-branch head identify the same commit. |
+| REQ-008 | nfr | Every review finding has a recorded disposition. Each focused Go suite runs independently. All ten fast tasks keep their commands and budgets. The final tracked source, local fast/race results, hosted fast result and feature-branch head identify the same commit. |
 
 Fresh native admission failure uses HTTP 502 and `NATIVE_OUTPUT_INVALID`; failed cache admission uses Go `ErrCacheIntegrity`. Retain provider ledger evidence for work already dispatched. Preserve provider observation ordering and the gateway’s public-client boundary.
 
@@ -60,249 +60,301 @@ Release maintainer -> feature branch -> hosted fast workflow
 
 ## 5. Iterative implementation and test plan
 
-Read `AGENTS.md` and `docs/liveview-go-testing-guidelines.md`. Record `git status --short --branch`, `git rev-parse HEAD` and `git diff HEAD --stat` before editing. If the branch has advanced, compare the intervening diff and execute each regression against the new head before deciding what remains. Run the subtasks in order in a Bash shell initialized by section 9. Keep the existing canonical tag comment in every touched test file, including test helpers. Use the matching catalog number from section 7, for example `// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-403`.
+Read `AGENTS.md` and `docs/liveview-go-testing-guidelines.md` before editing. Record `git status --short --branch`, `git rev-parse HEAD` and `git diff HEAD --stat`. Start a fresh checkout with §9. Execute the commands listed for each step separately, even when an earlier RED fails. Keep the `SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-###` tag in each touched test file.
 
-**Controls.** `branch_limits: 1` feature branch, `reflection_passes: 2` investigations per unexplained result (fixture first, owner boundary second), `early_stop%: 100` of required assertions. Any change to an acceptance threshold requires an ADR. This is a standards-informed lifecycle plan for an ordinary software change.
+**Controls.** `branch_limits: 1` feature branch. `reflection_passes: 2` diagnostic passes, fixture then owner. `early_stop%: 100` of required assertions. Solve one step at a time. A RED must reach its intended assertion. Commit after phase acceptance. Percentages below are estimates, ordered as confidence/robustness, internal/external interactions, complexity/feature creep/debt, YAGNI (5 = directly required), MoSCoW priority, scope and architecture changes. This plan is standards-informed.
 
-| Risk | Trigger | Suspension and resumption |
+| Risk | Trigger | Resume condition |
 | --- | --- | --- |
-| False RED | Zero selected cases, compile error, or fixture fails before its intended assertion | Correct setup and repeat the identical selection. Record the assertion that failed. |
-| Overbroad rejection | A real assistant answer, valid extension, or native-search control fails | Narrow the condition to the specified boundary and rerun both controls. |
-| False compatibility evidence | Different operation identity, missing source object or different stored digest | Recover the pinned input and repeat the affected writer/reader pairing. |
-| Unrelated local edits or CI failure | Staged files exceed the scoped inventory, or the workflow fails before test execution | Preserve the edits, inspect the failing step and resume from the recorded SHA. |
+| False regression | Empty selection, compile error or fixture setup failure | Correct the fixture and repeat the same selection. |
+| Incompatible valid input | Valid assistant message, search or extension control fails | Narrow the change and pass both positive and negative controls. |
+| Wrong evidence | File digest, operation identity or source differs | Recover the original input and repeat that comparison. |
+| CI contention | A timed task fails while overlapping builds run | Inspect task intervals, preserve budgets and requalify the exact head. |
 
-Each phase proceeds when its named tests and evaluations pass. Escalate an unresolved external contract or unstable fixture. Stop on a required scope or threshold change. Checkpoints are commits after the listed steps. Percentages below are estimates; internal/external counts are interaction boundaries, YAGNI is 1–5 and 5 means directly required.
+Proceed when every phase assertion passes. Escalate a missing external contract or unstable fixture. Stop if meeting the stated threshold requires a scope change. Changing a metric threshold requires an ADR.
 
-### Phase P00: Trace readers retain the v3 wire format
+### Phase P00: Trace readers retain the v3 artifact contract
 
-REQ-001. Source of truth is the released artifact and the separate public type in `types.go`. Validate a consumer’s exact-key lookup. Checkpoint the trace correction independently.
+REQ-001. The released trace and the separate public Go type define the two encodings. Validate the artifact a consumer actually receives.
 
-Estimates (confidence/robustness %, internal/external interactions, complexity/creep/debt %, YAGNI, priority, scope, architectural changes): 97/98 · 2/1 · 15/1/1 · 5 · Must · local · 0. A single serializer controls the nested keys.
+Estimates: 97/98 · 2/1 · 15/1/1 · 5 · Must · local · 0. One internal type controls the changed keys.
 
-- P00.S01 Expose the trace key regression
-  - Action: Extend the cache-enabled trace test with one populated `Diagnostics.BranchCaches` element. Decode `artifacts[0].Content` into exact-key maps. Assert version, cardinality, key set, target and cache status; Go struct decoding is case-insensitive.
-  - Why now: Establish the artifact-level failure before changing serialization.
+- P00.S01 Expose the nested-key regression
+  - Action: Populate one branch cache. Decode `artifacts[0].Content` into exact-key maps and compare cardinality, names and values.
+  - Why now: Go struct unmarshalling accepts case differences.
   - Files/surfaces: `internal/traces/parity_test.go`, `ArtifactProjections`
   - Requirement link: REQ-001
   - Verification link: TEST-016
   - Verification mode: RED
   - Command/procedure: `go test ./internal/traces -run '^TestParityTraceProjectionAndObservations$' -count=1 -v`
-  - Expected result: Lowercase nested keys fail against the v3 contract.
-  - Evidence produced: Named failure and original JSON keys.
-  - Stop/escalate condition: An empty slice or failed JSON decode invalidates the fixture.
-  - Unlocks: P00.S02.
+  - Expected result: The v3 key assertion fails on camelCase.
+  - Evidence produced: Failing key set.
+  - Stop/escalate condition: An empty array invalidates this fixture.
+  - Unlocks: P00.S02
 
-- P00.S02 Restore the released nested keys
-  - Action: Restore the three fields of internal `BranchCache` to the representation at `60f11b6`. Correct the lower-case expectation in the runtime codec test and check array length before indexing. Preserve the separate public type.
-  - Why now: The artifact failure identifies the internal representation to change.
+- P00.S02 Restore the released field names
+  - Action: Match the internal `BranchCache` representation at `60f11b6`. Correct the codec expectation and guard the array length.
+  - Why now: The consumer failure identifies the serializer.
   - Files/surfaces: `internal/runtime/types.go`, `internal/runtime/diagnostics_test.go`
   - Requirement link: REQ-001
   - Verification link: TEST-016
   - Verification mode: GREEN
   - Command/procedure: `go test ./internal/traces -run '^TestParityTraceProjectionAndObservations$' -count=1 -v`
-  - Expected result: The exact-key reader obtains the recorded branch, target and cache status.
-  - Evidence produced: Matching green artifact output and scoped diff.
-  - Stop/escalate condition: Any public-codec or schema-version change exceeds this fix.
-  - Unlocks: P00.S03.
+  - Expected result: All three keys and values match §8.
+  - Evidence produced: Matched pass and source diff.
+  - Stop/escalate condition: A changed public type or schema version exceeds scope.
+  - Unlocks: P00.S03
 
-- P00.S03 Measure codec compatibility
-  - Action: Run the duration and branch-cache round-trip rows. Inspect the scoped diff for the three nested fields. No refactor needed: the existing JSON encoder already preserves the released names.
-  - Why now: Exercise non-artifact diagnostics after the format correction.
+- P00.S03 Inspect the public serialization boundary
+  - Action: No refactor needed. The existing JSON encoder emits the released names once the internal tags are corrected.
+  - Why now: Verify the narrow scope of the green change.
+  - Files/surfaces: `types.go`, `internal/runtime/types.go`
+  - Requirement link: REQ-001
+  - Verification link: TEST-016
+  - Verification mode: VERIFY
+  - Command/procedure: `go test ./internal/traces -run '^TestParityTraceProjectionAndObservations$' -count=1 -v`
+  - Expected result: Redacted artifact passes. Public field spellings are preserved.
+  - Evidence produced: Scoped diff and artifact result.
+  - Stop/escalate condition: Revert any unintended public field change.
+  - Unlocks: P00.S04
+
+- P00.S04 Measure diagnostics round trips
+  - Action: Exercise nil, zero and positive effective timeouts with a populated branch cache.
+  - Why now: Confirm the other user of this representation.
   - Files/surfaces: `internal/runtime/diagnostics_test.go`
   - Requirement link: REQ-001
-  - Verification link: TEST-284
+  - Verification link: TEST-284, EVAL-001
   - Verification mode: MEASURE
   - Command/procedure: `go test ./internal/runtime -run '^TestDiagnosticsMillisecondRoundTrip$' -count=1 -v`
-  - Expected result: All timeout rows and the artifact observation pass.
-  - Evidence produced: EVAL-001 result and checkpoint SHA.
-  - Stop/escalate condition: Any round-trip failure blocks P01.
+  - Expected result: Three duration rows and released nested fields pass.
+  - Evidence produced: Codec output and P00 commit.
+  - Stop/escalate condition: Any round-trip difference blocks P01.
   - Unlocks: P00 exit.
 
-### Phase P01: Repair decisions follow the terminal error
+### Phase P01: Recovery uses the final attempt classification
 
-REQ-002, REQ-003. Use the actual effect ordering in `executionRun.finalizeAttempt` and the literal recovery contract. Validate that a caller cannot pay for a stale repair decision. Checkpoint the runtime and test changes together.
+REQ-002 and REQ-003. Validate dispatch, accounting and stage strings with an injected serializer and observer. A second scripted success makes an accidental retry visible.
 
-Estimates (confidence/robustness %, internal/external interactions, complexity/creep/debt %, YAGNI, priority, scope, architectural changes): 95/97 · 3/1 · 30/2/2 · 5 · Must · local · 0. The injected serializer can change the error before the attempt ends.
+Estimates: 95/97 · 3/1 · 30/2/2 · 5 · Must · local · 0. Two caller-controlled effects can change the observed error.
 
-- P01.S01 Expose reclassification after encoding
-  - Action: Extend `countedRepairOutput` with a test-owned callback. Return a parse-category `*retry.ProviderError`; on successful `MarshalJSON`, set that same error’s `Err` to `context.DeadlineExceeded`. Keep the parent active, enable JSON repair and provide a second successful scripted result. Assert the terminal timeout, exact ledger, counters, error chain and nil output.
-  - Why now: A second scripted success makes an unintended dispatch visible.
+- P01.S01 Expose a stale retry decision
+  - Action: Make successful `MarshalJSON` change the parse error to wrap a deadline. Separately let the finish observer change a nonparse error to a parse error after evidence capture. Keep the parent active.
+  - Why now: Prove both unwanted second dispatches.
   - Files/surfaces: `internal/runtime/repair_test.go`
   - Requirement link: REQ-002
   - Verification link: TEST-462
   - Verification mode: RED
   - Command/procedure: `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v`
-  - Expected result: The stale category starts a second attempt or records the wrong category.
-  - Evidence produced: Failing subtest with marshal and dispatch counts.
-  - Stop/escalate condition: A parent cancellation would test a different path.
-  - Unlocks: P01.S02.
+  - Expected result: The extra dispatch, recovered output or wrong terminal category fails.
+  - Evidence produced: Per-case dispatch, encoding, ledger and write counts.
+  - Stop/escalate condition: A cancelled parent masks the serialization case.
+  - Unlocks: P01.S02
 
-- P01.S02 Classify the final observed failure
-  - Action: Use initial classification only to choose parse-evidence extraction. After encoding, apply any replacement error and classify its outcome before finishing provider observation. Apply a parent-context override after observation and classify that override. A provider-finish callback sharing the executor’s original error must not initiate repair. Retain unconfirmed-outcome handling.
-  - Why now: The failing test identifies the point at which classification is stale.
-  - Files/surfaces: `internal/runtime/attempt.go`, `finalizeAttempt`
+- P01.S02 Capture the post-encoding outcome
+  - Action: Use initial classification to decide whether to extract parse evidence. Reclassify after encoding and before provider-finish observation. Apply the parent-context override after observation.
+  - Why now: Only captured parse evidence can authorize repair.
+  - Files/surfaces: `internal/runtime/attempt.go`, `executionRun.finalizeAttempt`
   - Requirement link: REQ-002
   - Verification link: TEST-462
   - Verification mode: GREEN
   - Command/procedure: `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v`
-  - Expected result: One encode, one dispatch, timeout, zero writes. Existing encoding-failure, cancellation and repair cases stay green.
-  - Evidence produced: Same command and matched counters.
-  - Stop/escalate condition: An error-interface equality comparison can panic for a slice-backed wrapper.
-  - Unlocks: P01.S03.
+  - Expected result: One paid dispatch, zero writes and the specified terminal error. Preserve cancellation and existing repair cases.
+  - Evidence produced: Same-command pass.
+  - Stop/escalate condition: Interface equality can panic on slice-backed errors.
+  - Unlocks: P01.S03
 
-- P01.S03 Restore independent recovery expectations
-  - Action: Return the six section 8 string literals from `recoveryStageOrder`. Compare them with the strings on actual attempts through the existing early-success and branch cases. Preserve the published production constants.
-  - Why now: A test oracle must be independent of the values produced by the implementation.
+- P01.S03 Restore independent recovery-stage expectations
+  - Action: Use the six §8 literals in `recoveryStageOrder`. No refactor needed. The existing witness table covers every early-success prefix.
+  - Why now: An oracle built from production constants misses a wire rename.
   - Files/surfaces: `internal/runtime/runtime_fixtures_test.go`, `internal/runtime/recovery_decisions_test.go`
   - Requirement link: REQ-003
   - Verification link: TEST-462
   - Verification mode: VERIFY
   - Command/procedure: `go test ./internal/runtime -run '^TestRecoveryDecisionWitnesses$' -count=1 -v`
-  - Expected result: Every early-success prefix and branch selection matches.
-  - Evidence produced: Literal oracle diff and six witnessed success positions.
-  - Stop/escalate condition: A test still deriving expected strings from production constants leaves the finding open.
-  - Unlocks: P01.S04.
+  - Expected result: All six success positions match the published strings.
+  - Evidence produced: Witness output and literal oracle.
+  - Stop/escalate condition: An expected value still derived from a production constant leaves this issue open.
+  - Unlocks: P01.S04
 
-- P01.S04 Measure final recovery behavior
-  - Action: Repeat the repair table with the independent stage fixtures present. No refactor needed: both classifications serve distinct points around an injected effect.
-  - Why now: Qualify the two runtime corrections before starting provider work.
-  - Files/surfaces: `internal/runtime/repair_test.go`
+- P01.S04 Measure the completed recovery path
+  - Action: Repeat the accounting and stage selections with both changes present.
+  - Why now: Qualify the combined runtime behavior.
+  - Files/surfaces: `internal/runtime/repair_test.go`, `internal/runtime/recovery_decisions_test.go`
   - Requirement link: REQ-002, REQ-003
-  - Verification link: TEST-462
+  - Verification link: EVAL-002
   - Verification mode: MEASURE
-  - Command/procedure: `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v`
-  - Expected result: All repair rows pass with the REQ-002 counters; stage verification already passed.
-  - Evidence produced: EVAL-002 result and checkpoint SHA.
-  - Stop/escalate condition: A repaired call after the timeout blocks P02.
+  - Command/procedure: `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v` and `go test ./internal/runtime -run '^TestRecoveryDecisionWitnesses$' -count=1 -v`
+  - Expected result: Deadline case has one encoding, one ledger and no published output.
+  - Evidence produced: Both logs and P01 commits.
+  - Stop/escalate condition: Any second dispatch blocks P02.
   - Unlocks: P01 exit.
 
-### Phase P02: Aggregate-only Responses remain deliverable
+### Phase P02: Native Responses remain deliverable on fresh and replayed calls
 
-REQ-004, REQ-005. Use original provider items for pruning decisions and common runtime admission for retained rows. Validate what the public Go decoder and SSE consumer receive. Jobs 80 and 81 duplicate these two issues. Checkpoint the two fixes together.
+REQ-004 and REQ-005. Inspect original provider items before pruning, validate retained rows at runtime admission and verify delivered HTTP bytes with the public typed client.
 
-Estimates (confidence/robustness %, internal/external interactions, complexity/creep/debt %, YAGNI, priority, scope, architectural changes): 94/96 · 3/2 · 43/3/3 · 5 · Must · provider and gateway · 0. Original and retained item lists can differ.
+Estimates: 94/96 · 3/2 · 43/3/3 · 5 · Must · provider, runtime and public client · 0. Each boundary sees a different representation.
 
 - P02.S01 Expose unsolicited search before pruning
-  - Action: Use `searchGateway` with the ordinary body and completed fixture in section 8. Add the negative reasoning-plus-search row and the positive row with a matching assistant message. Use a fresh gateway/store per row. Assert HTTP code, provider calls, writes and delivered item kinds.
-  - Why now: Only the real provider adapter exercises the destructive item pruning.
+  - Action: Use the ordinary request and two fixtures in §8. Give each its own loopback gateway and counted cache. Assert status, calls, writes and original message ID.
+  - Why now: Only the provider adapter sees the unmodified list.
   - Files/surfaces: `internal/gateway/httpapi/native_response_test.go`
   - Requirement link: REQ-004
   - Verification link: TEST-403
   - Verification mode: RED
   - Command/procedure: `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v`
-  - Expected result: The negative row currently returns success or writes a cache entry; the message control succeeds.
-  - Evidence produced: HTTP body and cost counters for both rows.
-  - Stop/escalate condition: Adding a web-search tool to the request changes the route under test.
-  - Unlocks: P02.S02.
+  - Expected result: Reasoning plus unsolicited search incorrectly succeeds or writes. The assistant control succeeds.
+  - Evidence produced: Both HTTP results and counters.
+  - Stop/escalate condition: A request declaring search tools tests another route.
+  - Unlocks: P02.S02
 
-- P02.S02 Prevent search removal from enabling fallback
-  - Action: In the native Responses path, evaluate the original items before `acceptedNativeResponse` compacts `items[:0]`. Reject the ordinary aggregate-only case when the original search item disqualifies it. Reuse the bounded native-admission error. Preserve pruning for independently admitted messages or tool calls and the separate native-search final-answer logic.
-  - Why now: The original list is the last evidence of the unsolicited call.
+- P02.S02 Reject the disqualified aggregate
+  - Action: Evaluate the original items before `acceptedNativeResponse` compacts its slice. Keep a substantive assistant message admissible and omit its unsolicited search item.
+  - Why now: Pruning destroys evidence needed for admission.
   - Files/surfaces: `internal/providers/normalize.go`, `internal/runtime/native_admission.go`
   - Requirement link: REQ-004
   - Verification link: TEST-403
   - Verification mode: GREEN
   - Command/procedure: `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v`
-  - Expected result: Negative 502/one dispatch/zero writes. Positive 200/one dispatch/one write, original message ID, search omitted.
-  - Evidence produced: Matched command and both row results.
-  - Stop/escalate condition: Rejecting every unsolicited search call breaks the positive control.
-  - Unlocks: P02.S03.
+  - Expected result: Negative 502/one dispatch/zero writes. Control 200/one dispatch/one write and original ID.
+  - Evidence produced: Matched gateway results.
+  - Stop/escalate condition: Rejecting the positive control blocks the next step.
+  - Unlocks: P02.S03
 
-- P02.S03 Expose malformed retained reasoning summaries
-  - Action: Add string summary, nonobject array member and nonstring `text` rows to the owner table. Add valid omitted, empty and populated summary controls with an opaque extension. Use a structured aggregate that matches the accepted Go value. At the gateway add a structured negative and decode a successful response as `httpclient.ResponsesOutput`. Include a null role, omitted summary keys, explicit null string fields and case-distinct extension keys. Exercise the actual HTTP client with the section 7.3 exact-key case.
-  - Why now: Both sides of the adapter need coverage before changing common admission.
-  - Files/surfaces: `internal/runtime/native_admission_test.go`, `internal/gateway/httpapi/native_response_test.go`, `httpclient/responses.go`
+- P02.S03 Expose incompatible metadata and sparse decoding
+  - Action: Add malformed, omitted, null and extension rows from §8 to the fresh/replay table. Decode delivered JSON through the real HTTP client. Cover null aggregate plus sparse answer and reuse of a previously populated part or annotation.
+  - Why now: Protect both runtime admission and typed delivery before editing either.
+  - Files/surfaces: `internal/runtime/native_admission_test.go`, `internal/gateway/httpapi/native_response_test.go`, `httpclient/responses_test.go`
   - Requirement link: REQ-005
   - Verification link: TEST-403, TEST-422
   - Verification mode: RED
-  - Command/procedure: `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v && go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v && go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v`
-  - Expected result: Bad fresh rows are accepted or cached. The typed decoder demonstrates the incompatible string shape.
-  - Evidence produced: Owner and HTTP failure receipts; positive controls.
-  - Stop/escalate condition: A schema or top-level aggregate mismatch masks the intended failure.
-  - Unlocks: P02.S04.
+  - Command/procedure: `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v` and `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v` and `go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v`
+  - Expected result: Each owner-specific defect fails at its assertion. Valid controls still pass.
+  - Evidence produced: Separate logs for all three selections.
+  - Stop/escalate condition: A different schema, request or transport error masks the defect.
+  - Unlocks: P02.S04
 
-- P02.S04 Validate known reasoning summary fields
-  - Action: In the metadata-only admission path validate a supplied reasoning summary as an array of objects with string fields used by `ResponseSummaryPart`; preserve omitted summaries, valid empty arrays, valid parts and extension fields. Apply the same rule to custom executors and cache reads. Validate declared metadata fields using the OpenAPI nullability rules. Decode only exact lowercase summary keys in the typed Go client; the gateway preserves extension fields.
-  - Why now: The runtime makes the common fresh and cache admission decision.
-  - Files/surfaces: `internal/runtime/native_admission.go`, `responsesMetadataOnly`
+- P02.S04 Validate declared fields and decode each item kind
+  - Action: Follow `api/openapi.yaml` for known metadata fields and nullability. Decode exact lowercase wire keys by variant. Keep opaque JSON extensions. Reconstruct missing aggregate text from decoded message parts, including sparse parts. Replace prior part/annotation fields on successful decode.
+  - Why now: The failing rows identify the smallest admission and decoder changes.
+  - Files/surfaces: `internal/runtime/native_admission.go`, `httpclient/responses.go`, `api/openapi.yaml`
   - Requirement link: REQ-005
   - Verification link: TEST-403, TEST-422
   - Verification mode: GREEN
-  - Command/procedure: `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v && go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v && go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v`
-  - Expected result: Invalid fresh rows fail before write; invalid replay refuses with zero new work. Accepted summaries decode and stream.
-  - Evidence produced: Matched owner and gateway results.
-  - Stop/escalate condition: Stripping a malformed field would conceal invalid upstream data.
-  - Unlocks: P02.S05.
+  - Command/procedure: `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v` and `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v` and `go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v`
+  - Expected result: Bad fresh data never writes. Invalid retained data never dispatches. Sparse and ordinary structured answers reconstruct correctly.
+  - Evidence produced: Same three selections and matched counters.
+  - Stop/escalate condition: An unknown variant must not contribute answer text.
+  - Unlocks: P02.S05
 
-- P02.S05 Measure JSON and streamed replay
-  - Action: Run the ordinary and search selections from the original plan, including parsed-only final text and preliminary status. No refactor needed if the common admission predicate owns the rule and public boundaries stay intact.
-  - Why now: Qualify both new rules against the earlier Responses fixes.
-  - Files/surfaces: `internal/gateway/httpapi/native_response_test.go`, `internal/gateway/httpapi/web_search_projection_test.go`, `internal/runtime/native_admission_test.go`
+- P02.S05 Verify the projection boundary
+  - Action: No refactor needed. Common runtime admission and the public client each own one conversion. Inspect imports and execute the architecture assertion.
+  - Why now: A previous hosted run caught a gateway import of an internal runtime package.
+  - Files/surfaces: `internal/gateway/httpapi`, `internal/testkit`
+  - Requirement link: REQ-004, REQ-005
+  - Verification link: EVAL-003
+  - Verification mode: VERIFY
+  - Command/procedure: `go test ./internal/testkit -run '^TestImplementationBoundaries$' -count=1`
+  - Expected result: Gateway uses the public execution contract.
+  - Evidence produced: Architecture assertion.
+  - Stop/escalate condition: An internal runtime import blocks qualification.
+  - Unlocks: P02.S06
+
+- P02.S06 Measure buffered and streamed replay
+  - Action: Run the ordinary and search contracts, including parsed-only answer bytes and preliminary statuses.
+  - Why now: Qualify native-search controls after ordinary-path changes.
+  - Files/surfaces: `internal/gateway/httpapi/native_response_test.go`, `internal/gateway/httpapi/web_search_projection_test.go`
   - Requirement link: REQ-004, REQ-005
   - Verification link: EVAL-003
   - Verification mode: MEASURE
   - Command/procedure: `ordinary_contract && search_contract && go test ./internal/testkit -run '^TestImplementationBoundaries$' -count=1`
-  - Expected result: Correct literal answer, exactly one projected message when needed, stable stored bytes, correct cost.
-  - Evidence produced: EVAL-003 output and checkpoint SHA.
-  - Stop/escalate condition: A gateway import of internal runtime or changed valid search projection blocks P03.
+  - Expected result: Expected JSON and SSE terminal payloads, literal answer and replay counters.
+  - Evidence produced: Projection logs and P02 commits.
+  - Stop/escalate condition: Changed valid search text or extra provider work blocks P03.
   - Unlocks: P02 exit.
 
-### Phase P03: The feature-branch handoff is reproducible
+### Phase P03: Operators can reproduce the branch handoff
 
-REQ-006, REQ-007, REQ-008. Compare independently written schema-4 records, review the operator’s steps and identify the tested source. The clean committed candidate is the final qualification input. Dependencies include historical Git objects and hosted fast CI.
+REQ-006 through REQ-008. Exercise three source revisions, review scoped rollout instructions and compare the actual tested Git and runner identities.
 
-Estimates (confidence/robustness %, internal/external interactions, complexity/creep/debt %, YAGNI, priority, scope, architectural changes): 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and CI · 0. Source identity makes the evidence reproducible.
+Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0. Qualification depends on original stored bytes and exact source identity.
 
-- P03.S01 Audit operator steps and evidence attribution
-  - Action: Inspect the nine starting documentation/receipt edits from section 8 and the linked batch runbook clarification. In `operator_contract`, assert `certification.localQualificationSource` equals the full `a49bb79` commit and `sameSourceLocalAndHostedPRQualification` is false. Execute the controller cases and perform CHECK-001.
-  - Why now: The earlier edits already exist and need comparison with their actual operator contract.
-  - Files/surfaces: `docs/self-hosting.md`, `plans/gateway-image-build-deployment-spec.md`, original plan section 9 and historical release receipt
+- P03.S01 Audit rollout and release attribution
+  - Action: Execute the scoped controller tests and §7.4 walkthrough. Compare receipt fields and Git identities in §8.
+  - Why now: The operator edits already exist and need independent evidence.
+  - Files/surfaces: `docs/self-hosting.md`, `docs/cpa-batch-jobs.md`, `plans/gateway-image-build-deployment-spec.md`, historical receipt
   - Requirement link: REQ-007
   - Verification link: TEST-260
   - Verification mode: VERIFY
   - Command/procedure: `operator_contract`
-  - Expected result: Controller cases pass and both procedures identify scopes, images, readiness, exit codes and sources.
-  - Evidence produced: Controller output and section-by-section operator reading.
-  - Stop/escalate condition: A mismatch between the receipt and Git objects blocks the docs checkpoint.
-  - Unlocks: P03.S02.
+  - Expected result: 42 controller cases and the Git/receipt comparisons pass.
+  - Evidence produced: Controller output and operator walkthrough.
+  - Stop/escalate condition: A stale worker, mismatched image or wrong checked-out SHA blocks handoff.
+  - Unlocks: P03.S02
 
-- P03.S02 Measure forward and rollback replay
-  - Action: Run the public replay test and the original three-revision harness. Compare each reader’s `fileSHA256` with its own writer’s digest, observe calls/writes, and record the nine outcomes. Separate digests from independently generated files.
-  - Why now: The native admission implementation is complete enough to test older rows.
-  - Files/surfaces: `client_cache_test.go`, original plan section 9, `cache.go`
+- P03.S02 Measure the historical replay matrix
+  - Action: Write three isolated files per writer. Read each named file, count provider calls/writes and compare its digest with that writer’s digest.
+  - Why now: Exercise retained data before qualifying the release candidate.
+  - Files/surfaces: `client_cache_test.go`, parent plan §9 Go overlay
   - Requirement link: REQ-006
   - Verification link: TEST-011, EVAL-004
   - Verification mode: MEASURE
-  - Command/procedure: `go test . -run '^TestCacheReplay$' -count=1 && history_probe all`
-  - Expected result: All nine cells match section 8 with unchanged row bytes and zero reader work.
-  - Evidence produced: EVAL-004 matrix, source SHAs and per-file digests.
-  - Stop/escalate condition: An unexpected success on the conflicting historical row blocks handoff.
-  - Unlocks: P03.S03.
+  - Command/procedure: `go test . -run '^TestCacheReplay$' -count=1` and `history_probe all`
+  - Expected result: All nine §8 outcomes, zero reader work and unchanged bytes.
+  - Evidence produced: Six writer digests and nine reader records.
+  - Stop/escalate condition: A reader miss, mutation or unexpected hit blocks handoff.
+  - Unlocks: P03.S03
 
-- P03.S03 Reconcile findings and prepare the scoped checkpoint
-  - Action: In the original plan’s execution log record completed steps and evidence for jobs 30, 33–36, 45, 46, 48, 50, 53 and 79–81. Record fixed, already covered or intentionally retained with a reason and test for each finding. Stage explicit paths after reviewing `git diff --cached --stat` and `git diff --cached --check`; inspect final patch before commit. Include both plans so a fresh clone can run the harness.
-  - Why now: The clean-tree final gate needs all sources and the harness committed.
-  - Files/surfaces: Original plan sections 9–11, documentation inventory in section 8, `scripts/verify-test-tiers.mjs`
+- P03.S03 Expose CLI fixture and scheduling regressions
+  - Action: Send an unrelated GET to the CLI stub; exercise missing and valid credentials. For runner changes assert focused selection and ordering with process events. Exercise sequential and overlapping synthetic benchmark intervals.
+  - Why now: Two hosted API timeouts and an unbounded failing fixture need reproducible oracles.
+  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `scripts/test/run_test_tier_test.mjs`, `scripts/test/test_resource_measurement_test.mjs`
+  - Requirement link: REQ-008
+  - Verification link: TEST-257, TEST-049, TEST-275
+  - Verification mode: RED
+  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`
+  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. Benchmark reports 30 ms for a 65 ms span.
+  - Evidence produced: Named REDs and the original hosted reports.
+  - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
+  - Unlocks: P03.S04
+
+- P03.S04 Isolate the fixture and order only selected workloads
+  - Action: Accept CLI assertions only on `/v1/responses`. Finish malformed requests with 400 and surface the captured assertion. Give parity, API and observability `runAfter` edges to the selected unit suite. Validate unknown edges and cycles. Measure combined wall time from first start to last finish.
+  - Why now: Failures distinguish fixture ownership, scheduler ordering and incorrect elapsed-time accounting.
+  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `test/test-tiers.json`, `scripts/run-test-tier.mjs`, `scripts/benchmark-test-feedback.mjs`
+  - Requirement link: REQ-008
+  - Verification link: TEST-257, TEST-049, TEST-275
+  - Verification mode: GREEN
+  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`
+  - Expected result: Missing token sends zero calls. Valid CLI sends one. Focused suites run alone. Combined suites start after unit. Benchmark yields 65 ms and 35 ms.
+  - Evidence produced: Matched passes and hosted task intervals.
+  - Stop/escalate condition: Changing a timeout, skipping a task or synthesizing a missing interval invalidates acceptance.
+  - Unlocks: P03.S05
+
+- P03.S05 Reconcile findings and inspect the checkpoint
+  - Action: Reconcile the parent plan §11 ledger. Inspect `git diff --cached --stat`, `git diff --cached --check` and the staged patch. No refactor needed. The runner already owns selection and elapsed timestamps.
+  - Why now: A clean, complete checkpoint is the input to final gates.
+  - Files/surfaces: Parent plan §11, `scripts/verify-test-tiers.mjs`, both tracked plans
   - Requirement link: REQ-008
   - Verification link: TEST-279
   - Verification mode: VERIFY
   - Command/procedure: `node scripts/verify-test-tiers.mjs`
-  - Expected result: Registered tasks are consistent, the checkpoint is scoped and its SHA is available.
-  - Evidence produced: Finding ledger and staged path inventory; commit SHA at the phase boundary.
-  - Stop/escalate condition: Unrelated staged changes or an untracked harness block final qualification.
-  - Unlocks: P03.S04.
+  - Expected result: Ten registered fast tasks and a scoped, clean commit.
+  - Evidence produced: Finding dispositions and commit ID.
+  - Stop/escalate condition: Unrelated or missing source blocks qualification.
+  - Unlocks: P03.S06
 
-- P03.S04 Qualify the exact branch head
-  - Action: Apply section 9 final commands to the clean committed candidate, push the feature branch and identify its hosted fast run. For a docs-only head dispatch the fast workflow if push produces none. Wait for fast success and compare local, remote and workflow SHAs. Save the final receipt outside tracked source to avoid moving the qualified SHA.
-  - Why now: Only an immutable candidate supports the final commit decision.
-  - Files/surfaces: `Makefile`, `.github/workflows/test-hierarchy.yml`, original plan section 9
+- P03.S06 Qualify the exact feature-branch head
+  - Action: Run the three local gates, push the feature branch and follow §9 to verify hosted fast. Repeat on a documentation-only final head. Retain the receipt outside tracked source.
+  - Why now: The tested source, branch head and hosted checkout must agree.
+  - Files/surfaces: `Makefile`, `.github/workflows/test-hierarchy.yml`, parent plan §9
   - Requirement link: REQ-006, REQ-007, REQ-008
   - Verification link: EVAL-005
-  - Verification mode: VERIFY
+  - Verification mode: MEASURE
   - Command/procedure: `operator_contract && history_probe all && final_gate`
-  - Expected result: Focused Go, race, format, vet, local fast, historical rows and hosted fast pass on the recorded head.
-  - Evidence produced: EVAL-005 local log, remote SHA, hosted run URL/conclusion and clean status.
-  - Stop/escalate condition: Fix a genuine failure, record its first cause, and repeat qualification at the resulting SHA.
+  - Expected result: Local and hosted gates pass on the same SHA. Tree is clean.
+  - Evidence produced: Local report, hosted URL, remote SHA and matrix.
+  - Stop/escalate condition: Diagnose the first failing assertion or task before resuming.
   - Unlocks: P03 exit.
 
 ## 6. Evaluations
@@ -335,21 +387,23 @@ Go uses `testing`, loopback `net/http/httptest` and the repository’s scripted 
 
 ### 7.3 Test definitions
 
-Commands use deterministic program inputs, per-test storage, the default Go test timeout and `-count=1` for Go selections. Each row with a shared catalog ID names the distinct subcase and file. `operator_contract`, `history_probe` and `final_gate` are existing Bash functions loaded in section 9.
+Run from the repository root. Go uses `-count=1`, the default test timeout, scripted providers, per-case storage and fixed inputs. Node tests use private processes or literal intervals. Section 9 loads Bash helper commands. Times below are warm estimates.
 
-| ID and name | Type | Verifies | Location | Exact command | Fixture and pass criteria | Warm runtime |
+| ID and name | Type | Verifies | Test path | Exact command | Fixture and pass criteria | Time |
 | --- | --- | --- | --- | --- | --- | --- |
-| TEST-016 V3 artifact | unit | REQ-001 | `internal/traces/parity_test.go` | `go test ./internal/traces -run '^TestParityTraceProjectionAndObservations$' -count=1 -v` | Decode the actual trace artifact as a map. One branch cache, exact key set and values from the record. | 2–15 s |
-| TEST-284 Diagnostics codec | unit | REQ-001 | `internal/runtime/diagnostics_test.go` | `go test ./internal/runtime -run '^TestDiagnosticsMillisecondRoundTrip$' -count=1 -v` | Nil, zero and positive effective timeouts round-trip with millisecond precision and the released nested keys. | 2–15 s |
-| TEST-462 Final attempt category | unit | REQ-002 | `internal/runtime/repair_test.go` | `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v` | Active parent, two-attempt budget, one synthetic dispatched ledger. The mutated error has the counts and timeout in REQ-002; all existing rows pass. | 2–15 s |
-| TEST-462 Recovery stage wire names | unit | REQ-003 | `internal/runtime/recovery_decisions_test.go` | `go test ./internal/runtime -run '^TestRecoveryDecisionWitnesses$' -count=1 -v` | An ordered executor succeeds at each of six positions. Actual attempt strings equal the literal prefixes in section 8. | 2–15 s |
-| TEST-403 Fresh and replayed Responses | integration | REQ-004, REQ-005 | `internal/gateway/httpapi/native_response_test.go` | `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v` | Loopback TLS, synthetic provider response and private counted cache. Failures return the bounded code. Valid rows yield the expected typed response, retained items, SSE deltas and counters. | 2–30 s |
-| TEST-403 Injected and cached Responses | unit | REQ-005 | `internal/runtime/native_admission_test.go` | `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v` | Fresh invalid results yield the provider error; seeded retained invalid results yield cache integrity failure. Valid pairs pass both paths and preserve unknown fields. | 2–15 s |
-| TEST-011 Public cache replay | integration | REQ-006 | `client_cache_test.go` | `go test . -run '^TestCacheReplay$' -count=1` | The existing private executor and store replay the recorded result and producer identity. The independent three-revision probe supplies the nine-cell holdout. | 2–15 s |
-| TEST-260 Controller and release provenance | unit | REQ-007 | `scripts/test/production_config_test.mjs` | `operator_contract` | All existing scoped-controller cases pass. The receipt, four Git identities and two-file matrix-to-release delta agree with section 8. | 2–30 s |
-| TEST-279 Registered fast gate | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | The repository’s manifest and test-tier verifier agree. Final local and hosted evidence must also pass the SHA comparison in P03. | 2–30 s |
-| TEST-422 Exact summary keys | integration | REQ-005 | `httpclient/responses_test.go` | `go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v` | One loopback request. Provider extension keys named `Type` and `TEXT` survive transport and never set the lowercase typed fields. | 2–15 s |
-| TEST-257 CLI fixture isolation | integration | REQ-008 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` | A private loopback fixture returns 404 on an unrelated route. Missing credentials make zero Responses requests. The authenticated CLI sends exactly one valid POST and consumes its SSE terminal. | 1–15 s |
+| TEST-016 V3 artifact | unit | REQ-001 | `internal/traces/parity_test.go` | `go test ./internal/traces -run '^TestParityTraceProjectionAndObservations$' -count=1 -v` | One populated exact-key artifact matches §8. | 2–15 s |
+| TEST-284 Diagnostics codec | unit | REQ-001 | `internal/runtime/diagnostics_test.go` | `go test ./internal/runtime -run '^TestDiagnosticsMillisecondRoundTrip$' -count=1 -v` | Nil, zero and positive timeouts round-trip in milliseconds. | 2–15 s |
+| TEST-462 Attempt outcome | unit | REQ-002 | `internal/runtime/repair_test.go` | `go test ./internal/runtime -run '^TestRepairEncodingFollowsTheAttemptOutcome$' -count=1 -v` | Active parent, two scripted attempts. Only the first ledger is charged. | 2–15 s |
+| TEST-462 Stage names | unit | REQ-003 | `internal/runtime/recovery_decisions_test.go` | `go test ./internal/runtime -run '^TestRecoveryDecisionWitnesses$' -count=1 -v` | Success at each of six positions yields the exact prefix in §8. | 2–15 s |
+| TEST-403 HTTP delivery | integration | REQ-004, REQ-005 | `internal/gateway/httpapi/native_response_test.go` | `go test ./internal/gateway/httpapi -run '^TestOpenAIContractReasoningOnlyAggregate$' -count=1 -v` | Private TLS provider and counted cache. Assert JSON, SSE, status, IDs and cost. | 2–30 s |
+| TEST-403 Admission | unit | REQ-005 | `internal/runtime/native_admission_test.go` | `go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v` | Scripted fresh and seeded malformed results meet §4. Valid extensions survive replay. | 2–15 s |
+| TEST-422 Public decoder | integration | REQ-005 | `httpclient/responses_test.go` | `go test ./httpclient -run '^TestResponsesClientContract$' -count=1 -v` | One loopback call per response. Exact keys, opaque variants, sparse text and receiver reuse satisfy §8. | 2–15 s |
+| TEST-011 Cache replay | integration | REQ-006 | `client_cache_test.go` | `go test . -run '^TestCacheReplay$' -count=1` | Private store returns the original result and producer identity. §8 adds the cross-version holdout. | 2–15 s |
+| TEST-260 Scoped controller | unit | REQ-007 | `scripts/test/production_config_test.mjs` | `operator_contract` | Synthetic descriptor and five historical Git identities agree with the receipt and two-path release delta. | 2–30 s |
+| TEST-257 Headless CLI | integration | REQ-008 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` | Private loopback, inert token and local subprocess. Expect GET 404, zero/one Responses calls and terminal SSE. | 1–15 s |
+| TEST-049 Selected task order | integration | REQ-008 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` | Real manifest and owned fixture processes. Assert focused membership, event order and invalid-edge rejection. | 1–10 s |
+| TEST-275 Elapsed time | unit | REQ-008 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` | Fixed intervals yield 65 and 35 ms. A missing multi-task interval gives an unaccepted measurement. | <2 s |
+| TEST-279 Registration | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | Real manifest registers ten fast tasks and passes repository selection checks. | 2–30 s |
 
 ### 7.4 Operator reading
 
@@ -360,7 +414,7 @@ Commands use deterministic program inputs, per-test storage, the default Go test
 - **Trace.** Parse the redacted trace artifact stored by `ArtifactProjections`. Use an exact string-key map at the branch-cache level. Verify the sample branch `original`, the populated target and `miss` status. Preserve the outer v3 schema and the public camelCase fields in `types.go`.
 - **Repair.** Use a ten-token, exact-cost synthetic ledger for the first dispatched attempt. The runtime fixture already supplies seven input tokens, three output tokens and cost 0.25. Require `errors.Is(err, context.DeadlineExceeded)`, a timeout attempt classification, nonretryable outcome and zero cache writes. Stage literals in order are `original.generate`, `original.repair.initial`, `original.repair.escalation`, `rerun.generate`, `rerun.repair.initial`, `rerun.repair.escalation`.
 - **Ordinary search fixture.** Request body `{"model":"fixture","input":"hello","harden":{"cache":"cache"}}`. Provider body has `status:"completed"`, `output_text:"answer"` and output items `{"type":"reasoning","summary":[]}` and `{"type":"web_search_call","status":"completed"}`. Positive control appends `{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`.
-- **Reasoning fixture.** Use the strict integer-`n` request format from `TestResponsesSearchProjectionStructuredAggregate` with ordinary routing: omit search tools. Supply aggregate string `{ "n": 1 }`; Go value is the equivalent object. Test `summary:"bad"`, `summary:[1]` and `summary:[{"type":"summary_text","text":7}]`. Controls include omitted summary, `[]`, and `[{"type":"summary_text","text":"why","vendor":"keep"}]`. Preserve an opaque top-level item extension as well. Bound the change to known reasoning fields used in aggregate-only admission.
+- **Reasoning fixture.** Use the strict integer-`n` request format from `TestResponsesSearchProjectionStructuredAggregate` with ordinary routing: omit search tools. Supply aggregate string `{ "n": 1 }`; Go value is the equivalent object. Test `summary:"bad"`, `summary:[1]` and `summary:[{"type":"summary_text","text":7}]`. Controls include omitted summary, `[]`, and `[{"type":"summary_text","text":"why","vendor":"keep"}]`. Preserve an opaque top-level item extension as well. Distinguish omitted fields from explicit null according to OpenAPI. `Summary`, `Type` and `TEXT` are case-distinct extensions. With null `output_text`, an assistant message and an omitted part discriminator can supply the only answer. Opaque variants must neither contribute text nor retain a previous decode’s fields.
 - **History.** In order, use aggregate-only, valid native search, then conflicting ID-less historical search actions. Retain cache payload schema 4 and `operation-v2`. Each writer dispatches once and writes once per fixture. Each reader dispatches and writes zero times. Compare the digest from the same produced file.
 - **Operator procedure.** Update gateway and worker image overrides, expected image identities and release metadata before the first scoped check. Check/apply the worker, run `batch-upgrade` and require `v2_ready`, expected pool and matching active generation, and fresh workflow, control-activity and provider-activity pollers. Check/apply gateway at the same SHA, verify identity and health. Before a selected web check, set its image override, expected image ID, and both release variables to the separately certified web identity. Base-descriptor rollback starts at gateway. Run batch readiness against the checked worker container ID with the controller’s Docker transport settings. A positive current V2 permit count is compatible with readiness. Exit 0 means equivalent, 2 requires review of differences, 1 requires diagnosis. Rollback restores only relevant checkpoint fields into the current descriptor.
 - **Evidence inventory.** Review `docs/adr/ADR-HLLM-022-recovery-integrity-boundaries.md`, `docs/adr/ADR-HLLM-032-openai-inference-contract.md`, `docs/adr/ADR-HLLM-036-search-citation-evidence.md`, `docs/api-and-library.md`, `docs/release-certification.md`, `docs/self-hosting.md`, `plans/gateway-image-build-deployment-spec.md`, `plans/pr-191-remediation-phase-plan.md` and `plans/evidence/harden-llm/pr-191/production-release/receipt.json`. Historical sources are matrix `215f704`, local gates `a49bb79`, PR head `082d846` and hosted fast merge ref `10a9185`, release `c43f467`. Only `test/test-tiers.json` and the historical remediation plan differ between the matrix and release. Keep new candidate outcomes in its own execution log.
@@ -372,7 +426,7 @@ Commands use deterministic program inputs, per-test storage, the default Go test
 | Historical → candidate | 200 | 200 | 502 |
 | Candidate → released | 502 | 200 | 200 |
 
-The last cell is a hit because the candidate writer retains the correct action. All nine outcomes were observed at the earlier checkpoint `aebfc03`. Repeat the matrix after the final implementation changes.
+The last cell is a hit because the candidate writer retains the correct action. The qualified implementation reproduced all nine cells. Repeat the matrix after any subsequent change to native admission or the cache codec.
 
 ## 9. Reproducibility
 
@@ -417,26 +471,32 @@ With `run_id` set to that returned ID, run `gh run watch "$run_id" --exit-status
 | P03 | REQ-006 | TEST-011 | `client_cache_test.go` | `go test . -run '^TestCacheReplay$' -count=1` |
 | P03 | REQ-007 | TEST-260 | `scripts/test/production_config_test.mjs` | `operator_contract` |
 | P03 | REQ-008 | TEST-257 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` |
+| P03 | REQ-008 | TEST-049 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` |
+| P03 | REQ-008 | TEST-275 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` |
 | P03 | REQ-008 | TEST-279 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` |
 
 ## 11. Execution log template
 
-Fill a row only after its receipts exist. For a single deterministic measurement record the observed count and `n=1`; SD and a 95% CI require repeated independent samples. Preserve first failures and same-command passes. The rows below record the follow-up beginning at `aebfc03`. Scratch receipts are under `tmp/test-feedback/runtime-closeout/`. The parent plan section 11 records the original phases and findings. The local fast gate once received an unauthenticated request of unknown origin. A synthetic unrelated-route probe reproduced the fixture failure. Its authenticated route still checks method, credentials, body and exact call counts.
+Record the tested SHA, completed steps, observations and counts. For a single deterministic run report `n=1`. SD and a 95% CI require repeated independent samples. Existing RED/GREEN logs are under `tmp/test-feedback/runtime-closeout/`. The parent plan §11 retains the review dispositions, historical sources and six representative writer digests.
 
-| Phase | Phase Status (Pending/Done) | Completed Steps | Quantitative Results (mean ± SD, 95% CI if applicable) | Issues/Resolutions | Failed Attempts | Deviations | Lessons Learned | ADR Updates | SHA / receipts |
+| Phase | Status | Steps | Quantitative result | Issue and resolution | Failed attempt | Deviation | Lesson | ADR update | Checkpoint |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| P00 | Done | S01–S03 | One exact v3 object, three duration cases | Restored internal keys | Artifact emitted camelCase | None | Decode exact-case map | None | `cf1b677`, `follow-trace-*.log` |
-| P01 | Done | S01–S04 | One dispatched attempt and ledger; six stage names | Captured encoding outcome before observation | Both deadline and observer regressions dispatched twice | Review 83 added an observer mutation case | Parent context can still stop work | None | `975e65e`, `e3bd25d`, `follow-repair-*.log`, `follow-observer-*.log` |
-| P02 | Done | S01–S05 | Negative 502/one dispatch/zero writes; positive 200/one dispatch/one write | Original search exclusion and typed summary validation | Invalid replies were cached; optional fields initially rejected | Reviews 84/86/87/89 cover omission, nullability, exact keys, item kinds and sparse messages | Run OpenAPI and typed decoding on delivered bytes | None | `955812f`, `6271bcb`, `7941522`, `follow-optional-*.log`, `follow-metadata-*.log` |
-| P03 | Pending | | | | | | | | |
+| P00 | Done | S01–S04 | 1 artifact, 3 duration cases | Restored exact nested keys | camelCase broke the artifact reader | None | Decode the actual stored JSON | None | `cf1b677` |
+| P01 | Done | S01–S04 | 1 dispatch, 0 writes, 6 stage names | Captured category after encoding | Serializer and observer each triggered a second dispatch | Added observer case | Read mutable inputs at the ownership boundary | None | `975e65e`, `e3bd25d` |
+| P02 | Done | S01–S06 | Invalid 502/0 writes, valid 200/1 write | Validated original items and exact-key delivery | Malformed output was admitted and sparse output was lost | Covered the actual Go HTTP client | Exercise fresh, replay and typed decoding | None | `955812f` through `087fab4` |
+| P03 | Done | S01–S06 | 42/42 controller, 9/9 historical cells, 10/10 fast locally and hosted | Corrected fixture routing, task selection and timing | Two hosted API timeouts and one extra focused suite | Kept a three-suite ordering rule in the runner | Compare real task intervals and exact SHAs | None | `68d73c2bc1cb4673ec53ed632abbf19623b40e40` |
+
+The original CLI failure recorded an unauthenticated request of unknown origin. A loopback GET reproduced the fixture failure. A deliberately malformed authenticated POST subsequently surfaced its original assertion and exited before its timeout. Hosted `go-api` timed out at 240.031 and 240.042 seconds in runs 46954676518 and 46955972236. With the Go suites ordered, it passed in 21.841 seconds at `84d8215`. The final runner also preserves independent focused selection. Its hosted API task took 17.125 seconds. Every duration is one observation. [Qualified implementation and hosted fast job]( https://github.com/prls-co/harden-llm/actions/runs/46958350182 )
+
+A documentation-only handoff has its own exact-SHA receipt in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Use §9 to reproduce it. The implementation scope ends at the verified feature branch. Integration services, browsers, live inference and production rollout have separate qualification gates.
 
 ## 12. Appendix: ADR index
 
-- `ADR-HLLM-015` establishes the test-feedback hierarchy and browser opt-in.
+- `ADR-HLLM-015` defines the test hierarchy, feedback budgets and browser opt-in.
 - `ADR-HLLM-022` defines recovery integrity and failed-attempt evidence.
-- `ADR-HLLM-032` governs the public OpenAI-compatible inference contract.
-- `ADR-HLLM-036` governs native search and citation evidence.
+- `ADR-HLLM-032` defines the public OpenAI inference contract.
+- `ADR-HLLM-036` defines native search and citation evidence.
 
 ## 13. Consistency check
 
-All eight requirements appear in the RTM. Section 7.3 defines the catalog cases, paths and commands used there. Each behavioral fix follows a failing assertion with the identical selection, including both owner and gateway commands for malformed summaries. Each phase records its owner, validation purpose, risks, assumptions, checkpoint and estimates. The historical nine-cell result belongs to its recorded checkpoint. Final acceptance requires fresh evidence from the committed feature-branch head.
+The RTM covers all eight requirements. Section 7.3 supplies the exact commands and test paths for every row. The four phases contain 20 ordered subtasks and five evaluations. Each behavior change has a preceding failing assertion and a matching passing selection. The operator walkthrough supplements executable coverage. All acceptance thresholds retain their original values.
