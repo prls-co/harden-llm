@@ -6,7 +6,7 @@
 | --- | --- | --- | --- | --- |
 | Harden LLM | 1.1 | Go runtime, gateway and release maintainers | 2026-12-02 | PLAN-HLLM-RUNTIME-REVIEW-FOLLOW-UP |
 
-**Complete on the feature branch.** The review began at `aebfc03`. It found a changed trace format, an extra paid retry, an unreliable stage-name oracle and Responses that could be cached but could not be delivered. All four follow-up phases and all seven phases of `plans/runtime-review-and-responses-closeout-plan.md` are complete. Section 11 identifies the qualified implementation commit. The branch includes the source, both plans and the historical-cache harness. Production promotion requires a separate release decision.
+**Complete on the feature branch.** The review began at `aebfc03`. It found a changed trace format, an extra paid retry, an unreliable stage-name oracle and Responses that could be cached but could not be delivered. All four follow-up phases and all seven phases of `plans/runtime-review-and-responses-closeout-plan.md` are complete. Section 11 identifies the qualified implementation commit. The branch includes the source, both plans and the historical-cache harness. Qualification of any later handoff commit is pending until its own §9 receipt exists. Production promotion requires a separate release decision.
 
 ## 2. Design consensus and trade-offs
 
@@ -306,39 +306,39 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Unlocks: P03.S03
 
 - P03.S03 Expose CLI fixture and scheduling regressions
-  - Action: Send an unrelated GET to the CLI stub; exercise missing and valid credentials. For runner changes assert focused selection and ordering with process events. Exercise sequential and overlapping synthetic benchmark intervals.
+  - Action: Send an unrelated GET to the CLI stub; exercise missing and valid credentials. For runner changes assert focused selection and ordering with process events. Exercise sequential and overlapping benchmark intervals. Inject exit codes 71 and 72 into the gateway and released-reader helpers.
   - Why now: Two hosted API timeouts and an unbounded failing fixture need reproducible oracles.
-  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `scripts/test/run_test_tier_test.mjs`, `scripts/test/test_resource_measurement_test.mjs`
+  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `scripts/test/run_test_tier_test.mjs`, `scripts/test/test_resource_measurement_test.mjs`, parent plan §9
   - Requirement link: REQ-008
   - Verification link: TEST-257, TEST-049, TEST-275
   - Verification mode: RED
-  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`
-  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. Benchmark reports 30 ms for a 65 ms span.
+  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and `check_gate_status`
+  - Expected result: The old fixture rejects unrelated traffic. The old runner overlaps Go builds or selects extra suites. Benchmark reports 30 ms for a 65 ms span. Injected failures return success.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
   - Unlocks: P03.S04
 
 - P03.S04 Isolate the fixture and order only selected workloads
-  - Action: Accept CLI assertions only on `/v1/responses`. Finish malformed requests with 400 and surface the captured assertion. Give parity, API and observability `runAfter` edges to the selected unit suite. Validate unknown edges and cycles. Measure combined wall time from first start to last finish.
+  - Action: Accept CLI assertions only on `/v1/responses`. Finish malformed requests with 400 and surface the captured assertion. Give parity, API and observability `runAfter` edges to the selected unit suite. Validate unknown edges and cycles. Measure combined wall time from first start to last finish. Propagate critical shell command failures explicitly, including in Bash conditionals.
   - Why now: Failures distinguish fixture ownership, scheduler ordering and incorrect elapsed-time accounting.
-  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `test/test-tiers.json`, `scripts/run-test-tier.mjs`, `scripts/benchmark-test-feedback.mjs`
+  - Files/surfaces: `scripts/test/run_progress_test.mjs`, `test/test-tiers.json`, `scripts/run-test-tier.mjs`, `scripts/benchmark-test-feedback.mjs`, parent plan §9
   - Requirement link: REQ-008
   - Verification link: TEST-257, TEST-049, TEST-275
   - Verification mode: GREEN
-  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`
-  - Expected result: Missing token sends zero calls. Valid CLI sends one. Focused suites run alone. Combined suites start after unit. Benchmark yields 65 ms and 35 ms.
+  - Command/procedure: `node --test scripts/test/run_progress_test.mjs` and `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` and `check_gate_status`
+  - Expected result: Missing token sends zero calls. Valid CLI sends one. Focused suites run alone. Combined suites start after unit. Benchmark yields 65 ms and 35 ms. Injected exit codes reach the caller.
   - Evidence produced: Matched passes and hosted task intervals.
   - Stop/escalate condition: Changing a timeout, skipping a task or synthesizing a missing interval invalidates acceptance.
   - Unlocks: P03.S05
 
 - P03.S05 Reconcile findings and inspect the checkpoint
-  - Action: Reconcile the parent plan §11 ledger. Inspect `git diff --cached --stat`, `git diff --cached --check` and the staged patch. No refactor needed. The runner already owns selection and elapsed timestamps.
+  - Action: Reconcile the parent plan §11 ledger. Inject gateway status 71 and released-reader status 72 with `check_gate_status` and require both statuses to propagate inside a Bash conditional. Inspect `git diff --cached --stat`, `git diff --cached --check` and the staged patch. No refactor needed. The runner already owns selection and elapsed timestamps.
   - Why now: A clean, complete checkpoint is the input to final gates.
   - Files/surfaces: Parent plan §11, `scripts/verify-test-tiers.mjs`, both tracked plans
   - Requirement link: REQ-008
-  - Verification link: TEST-279
+  - Verification link: TEST-049, TEST-279
   - Verification mode: VERIFY
-  - Command/procedure: `node scripts/verify-test-tiers.mjs`
+  - Command/procedure: `check_gate_status` and `node scripts/verify-test-tiers.mjs`
   - Expected result: Ten registered fast tasks and a scoped, clean commit.
   - Evidence produced: Finding dispositions and commit ID.
   - Stop/escalate condition: Unrelated or missing source blocks qualification.
@@ -403,6 +403,7 @@ Run from the repository root. Go uses `-count=1`, the default test timeout, scri
 | TEST-257 Headless CLI | integration | REQ-008 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` | Private loopback, inert token and local subprocess. Expect GET 404, zero/one Responses calls and terminal SSE. | 1–15 s |
 | TEST-049 Selected task order | integration | REQ-008 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` | Real manifest and owned fixture processes. Assert focused membership, event order and invalid-edge rejection. | 1–10 s |
 | TEST-275 Elapsed time | unit | REQ-008 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` | Fixed intervals yield 65 and 35 ms. A missing multi-task interval gives an unaccepted measurement. | <2 s |
+| TEST-049 Qualification failure propagation | integration | REQ-008 | `plans/runtime-review-and-responses-closeout-plan.md` | `check_gate_status` | Inject statuses 71 and 72 into the ordinary gateway and historical reader. Both helpers return the original status inside an AND/OR-list. | 2–30 s |
 | TEST-279 Registration | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | Real manifest registers ten fast tasks and passes repository selection checks. | 2–30 s |
 
 ### 7.4 Operator reading
@@ -435,7 +436,7 @@ Use Linux, Bash, Git, Python 3, Go 1.26.11, Node 22.22.1, Elixir 1.20.2 and OTP 
 ```bash
 export PATH=/home/kirill/.local/elixir-1.20.2/bin:/home/kirill/.local/otp-28.4.3/bin:$PATH
 source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active && /^\x60\x60\x60$/ {exit} active {print}' plans/runtime-review-and-responses-closeout-plan.md)
-declare -F operator_contract ordinary_contract search_contract history_probe final_gate
+declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
 Before each checkpoint, inspect `git diff --cached --stat`, `git diff --cached --check` and `git diff --cached`. Use explicit paths. After committing, `final_gate` requires a clean tree, runs the four focused Go packages, root/runtime race tests, format, vet and `make test-fast`, then checks whitespace and cleanliness again. Save stdout/stderr with the command exit code in ignored `tmp/test-feedback/runtime-closeout/`. Use a shell with `set -o pipefail` when piping output through `tee`.
@@ -456,6 +457,20 @@ gh workflow run test-hierarchy.yml --ref "$branch" -f suite=fast
 
 With `run_id` set to that returned ID, run `gh run watch "$run_id" --exit-status`, then `gh run view "$run_id" --json headSha,conclusion,jobs,url`. Compare the exact Git SHA locally, on the remote branch and on the successful fast job. Keep deployment, browser and live-provider acceptance outside this receipt.
 
+After the two gates pass, record the local and hosted task results, cache matrix and all three SHAs in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Write the receipt once for the tested SHA:
+
+```bash
+git notes --ref=hllm-runtime-closeout add -F tmp/test-feedback/runtime-closeout/final-receipt.json "$candidate"
+git push origin refs/notes/hllm-runtime-closeout
+```
+
+A reviewer with a fresh checkout can retrieve it with:
+
+```bash
+git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
+git notes --ref=hllm-runtime-closeout show HEAD
+```
+
 ## 10. Requirements Traceability Matrix
 
 | Phase | REQ-### | TEST-### | Test Path | Command |
@@ -473,6 +488,7 @@ With `run_id` set to that returned ID, run `gh run watch "$run_id" --exit-status
 | P03 | REQ-008 | TEST-257 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` |
 | P03 | REQ-008 | TEST-049 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast Go suites' scripts/test/run_test_tier_test.mjs` |
 | P03 | REQ-008 | TEST-275 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` |
+| P03 | REQ-008 | TEST-049 | `plans/runtime-review-and-responses-closeout-plan.md` | `check_gate_status` |
 | P03 | REQ-008 | TEST-279 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` |
 
 ## 11. Execution log template
@@ -488,7 +504,9 @@ Record the tested SHA, completed steps, observations and counts. For a single de
 
 The original CLI failure recorded an unauthenticated request of unknown origin. A loopback GET reproduced the fixture failure. A deliberately malformed authenticated POST subsequently surfaced its original assertion and exited before its timeout. Hosted `go-api` timed out at 240.031 and 240.042 seconds in runs 46954676518 and 46955972236. With the Go suites ordered, it passed in 21.841 seconds at `84d8215`. The final runner also preserves independent focused selection. Its hosted API task took 17.125 seconds. Every duration is one observation. [Qualified implementation and hosted fast job]( https://github.com/prls-co/harden-llm/actions/runs/46958350182 )
 
-A documentation-only handoff has its own exact-SHA receipt in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Use §9 to reproduce it. The implementation scope ends at the verified feature branch. Integration services, browsers, live inference and production rollout have separate qualification gates.
+Documentation checkpoint `939236e` has an independently recorded receipt. A subsequent handoff commit acquires its own receipt after both gates finish. Read the note for the SHA you intend to use with the §9 commands. An absent note means that handoff is pending. [Documentation checkpoint fast job]( https://github.com/prls-co/harden-llm/actions/runs/46959246965 )
+
+The implementation scope ends at the verified feature branch. Integration services, browsers, live inference and production rollout have separate qualification gates.
 
 ## 12. Appendix: ADR index
 

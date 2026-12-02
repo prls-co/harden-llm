@@ -623,23 +623,23 @@ public_case() { go test . -run "^TestStatelessContract$/^${1}$" -count=1 -v; }
 gateway_case() { go test ./internal/gateway/httpapi -run "^${1}$" -count=1 -v; }
 public_contract() (
   set -e
-  go test . -run '^TestStatelessContract$' -count=1 -v
+  go test . -run '^TestStatelessContract$' -count=1 -v || return
   go test ./internal/runtime -run '^(TestRepairEncodingFollowsTheAttemptOutcome|TestNativeAnswerAdmissionPreservesDeliveryContracts)$' -count=1 -v
 )
 ordinary_contract() (
   set -e
-  gateway_case TestOpenAIContractReasoningOnlyAggregate
+  gateway_case TestOpenAIContractReasoningOnlyAggregate || return
   go test ./internal/runtime -run '^TestNativeAnswerAdmissionPreservesDeliveryContracts$' -count=1 -v
 )
 search_contract() (
   set -e
-  gateway_case TestResponsesSearchProjectionStructuredAggregate
-  gateway_case TestResponsesSearchProjectionPreliminaryStatus
+  gateway_case TestResponsesSearchProjectionStructuredAggregate || return
+  gateway_case TestResponsesSearchProjectionPreliminaryStatus || return
   go test ./internal/providers -run 'TestNativeResponsesFinalAnswer|TestSearchEvidenceAndToolFailures' -count=1 -v
 )
 operator_contract() (
   set -e
-  node --test scripts/test/production_config_test.mjs
+  node --test scripts/test/production_config_test.mjs || return
   python3 - <<'PY'
 import json, pathlib, subprocess
 def git(*args):
@@ -662,26 +662,28 @@ PY
 )
 final_gate() (
   set -e
-  test -z "$(git status --porcelain)"
-  git rev-parse HEAD
-  go test . ./internal/runtime ./internal/providers ./internal/gateway/httpapi -count=1
-  go test -race . ./internal/runtime -count=1
-  make format
-  make lint
-  make test-fast
-  git diff HEAD --check
-  test -z "$(git status --porcelain)"
+  changes=$(git status --porcelain) || return
+  test -z "$changes" || return 1
+  git rev-parse HEAD || return
+  go test . ./internal/runtime ./internal/providers ./internal/gateway/httpapi -count=1 || return
+  go test -race . ./internal/runtime -count=1 || return
+  make format || return
+  make lint || return
+  make test-fast || return
+  git diff HEAD --check || return
+  changes=$(git status --porcelain) || return
+  test -z "$changes" || return 1
 )
 history_probe() (
 set -euo pipefail
-repo=$(git rev-parse --show-toplevel)
+repo=$(git rev-parse --show-toplevel) || return
 plan="$repo/plans/runtime-review-and-responses-closeout-plan.md"
-scratch=$(mktemp -d)
-printf 'History evidence directory %s\n' "$scratch"
-mkdir -p "$scratch/old" "$scratch/released" "$scratch/old-rows" "$scratch/candidate-rows"
-git -C "$repo" archive 780c7341d392479be1d544c5b1903405ea9ce0d7 | tar -x -C "$scratch/old"
-git -C "$repo" archive c43f467a1210ea4ccb4312669a41aedd9b1bbe01 | tar -x -C "$scratch/released"
-python3 - "$plan" "$scratch/probe.go" <<'PY'
+scratch=$(mktemp -d) || return
+printf 'History evidence directory %s\n' "$scratch" || return
+mkdir -p "$scratch/old" "$scratch/released" "$scratch/old-rows" "$scratch/candidate-rows" || return
+git -C "$repo" archive 780c7341d392479be1d544c5b1903405ea9ce0d7 | tar -x -C "$scratch/old" || return
+git -C "$repo" archive c43f467a1210ea4ccb4312669a41aedd9b1bbe01 | tar -x -C "$scratch/released" || return
+python3 - "$plan" "$scratch/probe.go" <<'PY' || return
 import pathlib, sys
 plan, out = map(pathlib.Path, sys.argv[1:])
 start = "<!-- history-probe -->\n\x60\x60\x60go\n"
@@ -692,13 +694,13 @@ run_probe() (
   mode=$2
   rows=$3
   overlay="$scratch/$mode.json"
-  python3 - "$tree" "$scratch/probe.go" "$overlay" <<'PY'
+  python3 - "$tree" "$scratch/probe.go" "$overlay" <<'PY' || return
 import json, pathlib, sys
 tree, probe, overlay = map(pathlib.Path, sys.argv[1:])
 virtual = tree / "internal/gateway/httpapi/closeout_historical_test.go"
 overlay.write_text(json.dumps({"Replace": {str(virtual): str(probe)}}))
 PY
-  cd "$tree"
+  cd "$tree" || return
   HLLM_ROW_MODE="$mode" HLLM_ROW_DIR="$rows" go test -overlay "$overlay" \
     ./internal/gateway/httpapi -run '^TestCloseoutHistoricalRows$' -count=1 -v
 )
@@ -721,19 +723,34 @@ for name in ("aggregate", "valid", "conflict"):
         assert native == expected, name
 PY
 }
-run_probe "$scratch/old" old-write "$scratch/old-rows"
-verify_rows "$scratch/old-rows" old
-run_probe "$scratch/released" base-read "$scratch/old-rows"
+run_probe "$scratch/old" old-write "$scratch/old-rows" || return
+verify_rows "$scratch/old-rows" old || return
+run_probe "$scratch/released" base-read "$scratch/old-rows" || return
 case "$1" in
   baseline) ;;
   all)
-    run_probe "$repo" candidate-read "$scratch/old-rows"
-    run_probe "$repo" candidate-write "$scratch/candidate-rows"
-    verify_rows "$scratch/candidate-rows" candidate
-    run_probe "$scratch/released" rollback-read "$scratch/candidate-rows"
+    run_probe "$repo" candidate-read "$scratch/old-rows" || return
+    run_probe "$repo" candidate-write "$scratch/candidate-rows" || return
+    verify_rows "$scratch/candidate-rows" candidate || return
+    run_probe "$scratch/released" rollback-read "$scratch/candidate-rows" || return
     ;;
   *) return 2 ;;
 esac
+)
+
+# SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-049
+check_gate_status() (
+  gateway_case() { return 71; }
+  go() {
+    if [[ ${HLLM_ROW_MODE:-} == base-read ]]; then return 72; fi
+    command go "$@"
+  }
+  ordinary_status=0
+  history_status=0
+  ordinary_contract || ordinary_status=$?
+  history_probe all || history_status=$?
+  printf 'Injected failures: ordinary=%s history=%s\n' "$ordinary_status" "$history_status"
+  [[ $ordinary_status == 71 && $history_status == 72 ]]
 )
 ```
 
@@ -969,6 +986,7 @@ Start each phase Pending. Write implementation receipts in section 11 or a scrat
 | 90.1 | The loopback CLI fixture returns an HTTP error on a broken authenticated request, then reports the captured assertion to the test. A deliberately malformed CLI body now fails promptly without waiting for the CLI timeout. The original fast-gate failure recorded a request without authorization but did not record its origin or path. |
 | 91.1–3 | `087fab4` restores null-aggregate fallback when the only answer is sparse, clears stale decoded fields across opaque variants and makes the pre-gateway poller check explicit in the batch runbook. The public HTTP test failed before the fix and passed after it. Job 92 passed. |
 | 93.1 | `68d73c2` gives the API, parity and observability suites an ordering rule only when the unit suite is already selected. Focused runner and benchmark selections execute the requested suite alone. Multi-task elapsed time spans earliest start to latest finish. The original hard dependency added an unrelated task and reported 30 ms for a 65 ms interval. Job 94 passed. |
+| 95.1–2 | A deliberately failing gateway case and historical released reader returned success in a Bash conditional. The helpers now preserve each failing status; `check_gate_status` tests both paths. The tracked source records the qualified implementation and completed receipts separately. Read the exact-head local/hosted receipt from the Git notes ref named in the follow-up plan. |
 
 ### 11.2 Historical compatibility receipt
 
