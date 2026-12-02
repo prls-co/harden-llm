@@ -47,7 +47,7 @@ payload escape hatch is introduced. CPA owns its protocol translations; these
 native mappings belong to Harden's direct-provider adapters. API failures that
 invalidate the answer itself retain normal error handling.
 
-For repaired results, the stateless runtime binds validated search evidence when a generation enters repair history. Escalation retains that evidence and a rerun starts a new branch. Go callers read `Result.Search`. Older cached repairs can lack the attempt identity needed to establish ancestry. An explicit refresh gives a caller evidence for a new answer. [Repair lineage tests](../../internal/runtime/search_test.go)
+For repaired results, the stateless runtime binds validated search evidence when a generation enters repair history. Escalation retains that evidence and a rerun starts a new branch. Go callers read `Result.Search`. Older cached repairs can lack the attempt identity needed to establish ancestry. An explicit refresh bypasses cache reads and requests fresh execution. Automatic tool choice can skip search, and a repaired answer can have no usable citations. Inspect `Result.Search` on the returned result before relying on citations. [Repair lineage tests](../../internal/runtime/search_test.go)
 
 ## 3. Alternatives and consequences
 

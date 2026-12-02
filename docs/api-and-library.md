@@ -201,9 +201,13 @@ Install the tagged Go module with `go get github.com/prls-co/harden-llm@v0.2.1`.
 
 Read web citations from `Result.Search`. For a repaired answer, this field carries
 validated evidence from the generation that supplied the repair input. Older
-cached repairs may lack that attribution. Select `refresh` when you need a new
-answer with verifiable citations. A cache integrity error returns to the caller
-without starting inference.
+cached repairs may lack that attribution. Select `refresh` to request a fresh
+execution that bypasses cached reads, and inspect `Result.Search` for usable
+citations before relying on them. A rejected cache lookup stops execution with zero additional
+provider calls or cache writes. Earlier recovery attempts can already have
+incurred provider usage. The `v8-native-search` key applies to a matching
+ordinary Responses route with native web search. Jina fallback and translated
+routes retain their own projection versions.
 
 Import `github.com/prls-co/harden-llm` as `hardenllm` and
 `github.com/prls-co/harden-llm/stateful`. Libraries do not read `.env`.

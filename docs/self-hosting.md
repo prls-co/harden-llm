@@ -39,22 +39,35 @@ with their verified image identities and source SHA. The descriptor contains
 paths and identities, never credentials. Review its allowed differences before
 application; the first shared-database cutover changes the gateway's networks.
 
-Use the existing production-config entrypoint with the accepted 40-character
-source SHA:
+For a batch installation, update both gateway and worker image overrides,
+expected image IDs and release environment identities to the same accepted
+tag, digest and full SHA before the first check. Follow the [scoped commands
+and exit table](../plans/gateway-image-build-deployment-spec.md#5-deployment-contract)
+and [worker readiness procedure](cpa-batch-jobs.md#21-production-controller-rollout).
 
-```bash
-node scripts/production-config.mjs check --expected-release "$release_sha" \
-  --services harden-llm-gateway,harden-llm-web
-node scripts/production-config.mjs apply --expected-release "$release_sha" \
-  --services harden-llm-gateway,harden-llm-web
-```
+1. Check the worker alone with `--services harden-llm-batch-worker
+   --expected-release "$release_sha"`. Exit 0 means equivalent. For exit 2,
+   inspect every difference and apply the same scope only after review.
+   Exit 1 requires diagnosis. These rules apply to each service in both directions.
+2. Require worker convergence, `batch-upgrade` reporting `v2_ready` for
+   the configured pool/generation with no outstanding legacy ownership, and
+   fresh workflow, control and provider pollers belonging to the worker.
+3. Check and, when reviewed differences require it, apply
+   `--services harden-llm-gateway --expected-release "$release_sha"`.
+   With the base descriptor alone, start at this gateway stage. For changed
+   web inputs check and apply web separately with its accepted `web_sha`.
+   At the v0.2.1 checkpoint gateway and worker ran `c43f467` while web
+   retained `4cdb11c`. Verify final scoped equivalence, identities and HTTP health.
+4. For rollback first confirm prior schema and batch compatibility. Restore
+   just the matching gateway/worker image and release fields in the current
+   descriptor, then repeat worker, readiness and gateway stages with the prior
+   full SHA. Preserve unrelated settings. Follow the [rollback procedure](../plans/gateway-image-build-deployment-spec.md#6-rollback).
 
-`apply` retains scope, image and freshness checks, then runs `gateway-schema`
-from the same accepted gateway image and protected database configuration.
-Only exit 0 permits application startup. Both commands retain `--no-deps`;
-shared services are managed by their owners. A frontend-only or no-change apply
-runs no schema command. Schema creation is transactional, matching version 1
-is a no-op, and a version mismatch fails without modifying old data.
+A changed gateway or worker apply runs `gateway-schema` from the accepted
+gateway image and protected database configuration before application startup.
+A frontend-only or equivalent apply runs no schema command. Schema creation
+is transactional, matching version 1 is a no-op, and a version mismatch fails
+without modifying old data. The scoped commands preserve shared dependencies.
 
 The approved obsolete-resource list is `deploy/reference-reset.json`. Remove
 that old HLLM database container and volume only during the reviewed production

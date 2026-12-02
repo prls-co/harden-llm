@@ -33,7 +33,7 @@ Matching ordinary routes carry the admitted native response through the existing
 
 ## 2026-12-01 clarification for PR 191
 
-The prepared generation determines native eligibility for its own branch. The CPA admission wrapper forwards the router’s decision. Ordinary Responses web search uses `v8-native-search` so a prior aggregate containing preliminary text cannot replay as the final answer. The previous key remains readable on rollback. The gateway fills missing alias text on delivery and uses the accepted Chat finish reason for buffered output and SSE. [Native admission and delivery qualification](../../plans/pr-191-remediation-phase-plan.md#111-deviations-from-the-approved-plan)
+The prepared generation determines native eligibility for its own branch. The CPA admission wrapper forwards the router’s decision. A matching ordinary Responses route using native web search selects `v8-native-search` so a prior aggregate containing preliminary text cannot replay as the final answer. Rolling that route back restores its previous key. Translated and Jina fallback routes retain their existing projection versions. The gateway fills missing alias text on delivery and uses the accepted Chat finish reason for buffered output and SSE. [Native admission and delivery qualification](../../plans/pr-191-remediation-phase-plan.md#111-deviations-from-the-approved-plan)
 
 ## Consequences and verification
 
