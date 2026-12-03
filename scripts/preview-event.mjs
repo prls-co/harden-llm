@@ -50,7 +50,7 @@ async function remove(c, branch) {
   if (state?.deploymentID) await api(`deployments/${state.deploymentID}/statuses`, "POST", { state: "inactive", environment: `preview-${state.id}` });
 }
 
-async function reconcile(c) {
+async function reconcile(c, sourceToken) {
   if (process.env.GITHUB_REPOSITORY !== repo) throw new Error("Unexpected repository");
   const event = JSON.parse(await fs.readFile(process.env.GITHUB_EVENT_PATH, "utf8"));
   const kind = process.env.GITHUB_EVENT_NAME;
@@ -114,7 +114,7 @@ async function reconcile(c) {
   });
   await status("in_progress");
   try {
-    const result = await deployEnvironment(c, branch, sha, { controlChanges });
+    const result = await deployEnvironment(c, branch, sha, { controlChanges, sourceToken });
     await saveState(c, { ...result, deploymentID: deployment.id });
     await status("success");
     if (process.env.GITHUB_STEP_SUMMARY) await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,
@@ -130,6 +130,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         stdio: "inherit", env: { ...process.env, PREVIEW_LOCKED: "1" },
       });
       process.exitCode = child.status ?? 1;
-    } else await reconcile(c);
+    } else {
+      const sourceToken = process.env.PRIVATE_MODULE_TOKEN;
+      delete process.env.PRIVATE_MODULE_TOKEN;
+      await reconcile(c, sourceToken);
+    }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

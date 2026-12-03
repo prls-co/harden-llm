@@ -1006,6 +1006,9 @@ function resolvedEnvironment(task, options) {
     HARDEN_LLM_TEST_RESOURCE_DIR: options.resourceDirectory ?? defaultResourceDirectory(),
     HARDEN_LLM_BENCHMARK_COLD: options.cold ? "1" : "0",
   };
+  if (!(task.credentialKeys ?? []).includes("PRIVATE_MODULE_TOKEN")) {
+    delete environment.PRIVATE_MODULE_TOKEN;
+  }
   if (task.network === "forbidden") {
     environment.HARDEN_LLM_TEST_NETWORK = "forbidden";
     environment.HARDEN_LLM_TEST_OFFLINE = "1";
@@ -1162,8 +1165,9 @@ export async function runCommand(task, options) {
     cleanupWarnings: result.cleanupWarnings,
   };
   try {
-    const childEnvironment = { ...process.env, ...(options.environment ?? {}) };
+    const childEnvironment = resolvedEnvironment(task, options);
     for (const key of task.credentialKeys ?? []) {
+      if (options.credentials?.[key]) childEnvironment[key] = options.credentials[key];
       const value = childEnvironment[key];
       if (/(?:token|password|secret|(?:api|access)[_-]?key|private[_-]?key)/i.test(key) && value) {
         REDACTED_SECRET_VALUES.add(value);
@@ -1544,13 +1548,14 @@ export async function runTasks(tasks, options) {
   };
 }
 
-export async function runSelection({ manifest, selector, root = REPOSITORY_ROOT, seed = DEFAULT_SEED, candidateSlots, signal, runID, allowBrowser = false }) {
+export async function runSelection({ manifest, selector, credentials, root = REPOSITORY_ROOT, seed = DEFAULT_SEED, candidateSlots, signal, runID, allowBrowser = false }) {
   const tasks = selectTasks(manifest, selector);
   if (!allowBrowser && tasks.some(task => task.requiresBrowser)) {
     throw new Error("Explicit browser authorization required: pass --allow-browser only when requested");
   }
   const runDirectory = path.join(root, "tmp", "test-feedback", runID ?? `run-${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   const result = await runTasks(tasks, {
+    credentials,
     allowBrowser,
     root,
     resourceClasses: manifest.resourceClasses,
@@ -1635,7 +1640,9 @@ export async function main(argv = process.argv.slice(2)) {
   manifest.__manifestSHA256 = await sha256File(args.manifest);
   const cancellation = watchProcessSignals();
   try {
-    const result = await runSelection({ ...args, manifest, signal: cancellation.signal });
+    const credentials = { PRIVATE_MODULE_TOKEN: process.env.PRIVATE_MODULE_TOKEN };
+    delete process.env.PRIVATE_MODULE_TOKEN;
+    const result = await runSelection({ ...args, manifest, credentials, signal: cancellation.signal });
     const reportPath = args.output ?? path.join(args.root, "tmp", "test-feedback", `runner-${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}.json`);
     const output = { ...result, generatedAt: new Date().toISOString(), reportPath };
     await writeRunReport(output, reportPath);

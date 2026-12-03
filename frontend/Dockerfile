@@ -15,12 +15,11 @@ RUN mix local.hex --force && mix local.rebar --force
 COPY mix.exs mix.lock ./
 COPY packages packages
 RUN --mount=type=secret,id=private_module_token,required=true \
-    token="$(cat /run/secrets/private_module_token)" && \
     GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/prls-co/prls-web.insteadOf" \
-    GIT_CONFIG_VALUE_0="https://github.com/prls-co/prls-web" \
-    mix deps.get --only prod && \
-    mix deps.compile
+    GIT_CONFIG_KEY_0=credential.https://github.com.helper \
+    GIT_CONFIG_VALUE_0='!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$(cat /run/secrets/private_module_token)"; fi; }; f' \
+    mix deps.get --only prod
+RUN mix deps.compile
 
 COPY config config
 COPY assets assets

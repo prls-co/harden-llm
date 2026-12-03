@@ -25,6 +25,11 @@ concurrency:
 
 env:
   GO_VERSION: "1.26.11"
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: credential.https://github.com.helper
+  GIT_CONFIG_VALUE_0: >-
+    !f() { if test "$1" = get && test -n "${PRLS_GIT_TOKEN:-}"; then
+    printf 'username=x-access-token\npassword=%s\n' "$PRLS_GIT_TOKEN"; fi; }; f
   GOPRIVATE: github.com/prls-co/prls-control-plane
   NODE_VERSION: "22.22.1"
   ELIXIR_VERSION: "1.20.2"
@@ -34,6 +39,7 @@ jobs:
   mode:
     runs-on: ubuntu-latest
     outputs:
+      trusted: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
       fast: ${{ steps.mode.outputs.fast }}
       integration: ${{ steps.mode.outputs.integration }}
       lifecycle: ${{ steps.mode.outputs.lifecycle }}
@@ -43,7 +49,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
+      - name: Check public preview policy on external pull requests
+        if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')
+        run: node --test scripts/test/preview_policy_test.mjs
       - id: mode
         env:
           SUITE: ${{ inputs.suite }}
@@ -52,7 +62,7 @@ jobs:
   fast:
     name: fast T0-T2
     needs: mode
-    if: needs.mode.outputs.fast == 'true'
+    if: needs.mode.outputs.fast == 'true' && needs.mode.outputs.trusted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
@@ -61,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
       - uses: actions/setup-go@v5
         with:
@@ -72,15 +83,6 @@ jobs:
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
-      - name: Create short-lived private module token
-        id: cp_module
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ vars.CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: prls-control-plane,prls-web
-          permission-contents: read
       - name: Restore Phoenix dependency and compile caches
         uses: actions/cache@v4
         with:
@@ -94,16 +96,11 @@ jobs:
             beam-${{ runner.os }}-${{ runner.arch }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-
       - run: go mod download
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-control-plane.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-control-plane
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - working-directory: frontend
         run: mix deps.get
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-web.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-web
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - run: make test-fast
       - name: Upload redacted runner reports
         if: always()
@@ -117,7 +114,7 @@ jobs:
   integration:
     name: pooled T3 integration
     needs: mode
-    if: needs.mode.outputs.integration == 'true'
+    if: needs.mode.outputs.integration == 'true' && needs.mode.outputs.trusted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:
@@ -126,25 +123,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-      - name: Create short-lived private module token
-        id: cp_module
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ vars.CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: prls-control-plane
-          permission-contents: read
       - run: go mod download
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-control-plane.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-control-plane
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - run: make test-integration
       - run: make test-integration-race
       - name: Upload redacted runner reports
@@ -168,6 +154,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
       - uses: actions/setup-node@v4
         with:
@@ -188,7 +175,7 @@ jobs:
   browser:
     name: explicitly requested browser checks
     needs: mode
-    if: needs.mode.outputs.browser == 'true'
+    if: needs.mode.outputs.browser == 'true' && needs.mode.outputs.trusted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:
@@ -197,6 +184,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
       - uses: actions/setup-go@v5
         with:
@@ -208,32 +196,21 @@ jobs:
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
-      - name: Create short-lived private module token
-        id: cp_module
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ vars.CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: prls-control-plane,prls-web
-          permission-contents: read
       - working-directory: frontend
         run: mix deps.get
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-web.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-web
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - run: docker build --tag harden-llm-browser-test:local --file frontend/Dockerfile.browser .
       - run: make test-browser
       - if: needs.mode.outputs.browserCompose == 'true'
         run: make test-browser-compose
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
+          PRIVATE_MODULE_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
 
   release:
     name: browser-free release
     needs: mode
-    if: needs.mode.outputs.release == 'true'
+    if: needs.mode.outputs.release == 'true' && needs.mode.outputs.trusted == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     concurrency:
@@ -242,6 +219,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
       - uses: actions/setup-go@v5
         with:
@@ -253,31 +231,17 @@ jobs:
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
-      - name: Create short-lived private module token
-        id: cp_module
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
-        with:
-          client-id: ${{ vars.CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CI_APP_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: prls-control-plane,prls-web
-          permission-contents: read
       - run: go mod download
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-control-plane.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-control-plane
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - working-directory: frontend
         run: mix deps.get
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.cp_module.outputs.token }}@github.com/prls-co/prls-web.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/prls-co/prls-web
+          PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - name: Build production frontend image with the private dependency secret
         run: docker build --build-arg VERSION=${{ github.sha }} --secret=id=private_module_token,env=PRIVATE_MODULE_TOKEN --tag harden-llm-web-buildcheck:${{ github.sha }} --file frontend/Dockerfile frontend
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
+          PRIVATE_MODULE_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - name: Remove frontend validation image
         if: always()
         run: |
@@ -286,7 +250,7 @@ jobs:
           fi
       - run: make test-release
         env:
-          PRIVATE_MODULE_TOKEN: ${{ steps.cp_module.outputs.token }}
+          PRIVATE_MODULE_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - name: Upload redacted runner reports
         if: always()
         uses: actions/upload-artifact@v4
