@@ -51,9 +51,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # Offline baseline provenance tests need the pinned historical revision.
-      - name: Check public preview policy on external pull requests
+      - name: Verify public Compose configuration on external pull requests
         if: github.event_name == 'pull_request' && (github.event.pull_request.head.repo.full_name != github.repository || github.actor == 'dependabot[bot]')
-        run: node --test scripts/test/preview_policy_test.mjs
+        run: make test-production-config
       - id: mode
         env:
           SUITE: ${{ inputs.suite }}
