@@ -215,7 +215,7 @@ export async function deployEnvironment(c, branch, sha, options = {}) {
       const buildArgs = ["build"];
       buildArgs.push("--secret=id=private_module_token,env=PRIVATE_MODULE_TOKEN");
       buildArgs.push("--label", `co.prls.harden.preview-image=${service}`, "--build-arg", `VERSION=${sha}`, "--tag", image, "--file", path.join(source, service === "web" ? "frontend/Dockerfile" : "Dockerfile"), service === "web" ? path.join(source, "frontend") : source);
-      command("docker", buildArgs);
+      command("docker", buildArgs, { env: { ...process.env, PRIVATE_MODULE_TOKEN: options.sourceToken } });
       [info] = JSON.parse(command("docker", ["image", "inspect", image]));
     }
     if (info.Config.Labels["org.opencontainers.image.version"] !== sha) throw new Error("Preview image release label mismatch");

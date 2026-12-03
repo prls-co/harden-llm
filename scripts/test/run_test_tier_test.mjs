@@ -459,6 +459,16 @@ describe("resource-aware tier runner", () => {
     assert.notEqual(first.environment.MIX_BUILD_PATH, second.environment.MIX_BUILD_PATH);
   });
 
+  // TEST-005 — exercise the actual child environment on a credential-free task.
+  test("restricts the build credential to tasks that declare private source access", async () => {
+    const data = await fixture();
+    const result = await runFixture(data, [task(data, "public-test", "cpu", "credential", 20)], {
+      environment: { PRIVATE_MODULE_TOKEN: "fixture-private-source-marker" },
+    });
+    assert.equal(result.accepted, true, JSON.stringify(result.results));
+    assert.equal(result.results[0].stdoutPreview, "");
+  });
+
   test("redacts explicitly declared credentials from task output and reports", async () => {
     const data = await fixture();
     const token = "private-module-token-fixture-value";

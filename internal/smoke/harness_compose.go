@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -187,8 +188,6 @@ func prepareSmokeApplications(t *testing.T, runner composeRunner) {
 	if strings.TrimSpace(token) == "" {
 		t.Fatal("PRIVATE_MODULE_TOKEN is required to build the private dependencies")
 	}
-	runner.environment["PRIVATE_MODULE_TOKEN"] = token
-	defer delete(runner.environment, "PRIVATE_MODULE_TOKEN")
 	pullContext, cancelPull := context.WithTimeout(context.Background(), 20*time.Minute)
 	if err := runner.run(pullContext, nil, "pull", "caddy", "harden-postgres", "garage", "otel-collector", "otel-collector-state-init", "laminar", "prometheus", "loki", "tempo", "grafana"); err != nil {
 		cancelPull()
@@ -197,6 +196,8 @@ func prepareSmokeApplications(t *testing.T, runner composeRunner) {
 	cancelPull()
 	validateFrontendSmokeCaddyfile(t, runner)
 
+	runner.environment["PRIVATE_MODULE_TOKEN"] = token
+	defer delete(runner.environment, "PRIVATE_MODULE_TOKEN")
 	buildContext, cancelBuild := context.WithTimeout(context.Background(), 20*time.Minute)
 	if err := runner.run(buildContext, nil, "build", "harden-llm-gateway", "harden-llm-web", "fake-provider"); err != nil {
 		cancelBuild()
@@ -252,7 +253,7 @@ func validateFrontendSmokeCaddyfile(t *testing.T, runner composeRunner) {
 	arguments = append(arguments, caddy.Image, "caddy", "validate", "--config", "/etc/caddy/Caddyfile")
 	command := exec.CommandContext(ctx, "docker", arguments...)
 	command.Dir = runner.root
-	command.Env = append(os.Environ(), sortedEnvironment(environment)...)
+	command.Env = composeCommandEnvironment(environment)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("validate frontend smoke Caddyfile with the pinned image: %v: %s", err, runner.redact(string(output)))
@@ -274,7 +275,7 @@ func (runner composeRunner) run(ctx context.Context, stdin io.Reader, arguments 
 	args = append(args, arguments...)
 	command := exec.CommandContext(ctx, "docker", args...)
 	command.Dir = runner.root
-	command.Env = append(os.Environ(), sortedEnvironment(runner.environment)...)
+	command.Env = composeCommandEnvironment(runner.environment)
 	command.Stdin = stdin
 	var output bytes.Buffer
 	command.Stdout = &output
@@ -293,7 +294,7 @@ func (runner composeRunner) output(ctx context.Context, arguments ...string) ([]
 	args = append(args, arguments...)
 	command := exec.CommandContext(ctx, "docker", args...)
 	command.Dir = runner.root
-	command.Env = append(os.Environ(), sortedEnvironment(runner.environment)...)
+	command.Env = composeCommandEnvironment(runner.environment)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("docker %s: %w: %s", strings.Join(arguments, " "), err, runner.redact(string(output)))
@@ -496,6 +497,13 @@ func smokeEnvironment(t *testing.T, material tlsMaterial, httpPort, httpsPort in
 		"GRAFANA_ADMIN_USER": "smoke-admin", "GRAFANA_ADMIN_PASSWORD": textSecret("grafana"),
 		"SMOKE_CA_CERT": material.ca, "SMOKE_PROVIDER_CERT": material.certificate, "SMOKE_PROVIDER_KEY": material.key,
 	}
+}
+
+func composeCommandEnvironment(settings map[string]string) []string {
+	base := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "PRIVATE_MODULE_TOKEN=")
+	})
+	return append(base, sortedEnvironment(settings)...)
 }
 
 func sortedEnvironment(environment map[string]string) []string {

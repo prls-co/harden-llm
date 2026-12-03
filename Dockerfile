@@ -9,10 +9,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=secret,id=private_module_token,required=true \
     --mount=type=cache,target=/go/pkg/mod \
-    token="$(cat /run/secrets/private_module_token)" && \
     GIT_CONFIG_COUNT=1 \
-    GIT_CONFIG_KEY_0="url.https://x-access-token:${token}@github.com/prls-co/prls-control-plane.insteadOf" \
-    GIT_CONFIG_VALUE_0="https://github.com/prls-co/prls-control-plane" \
+    GIT_CONFIG_KEY_0=credential.https://github.com.helper \
+    GIT_CONFIG_VALUE_0='!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$(cat /run/secrets/private_module_token)"; fi; }; f' \
     go mod download
 COPY . .
 ARG VERSION=0.1.0
