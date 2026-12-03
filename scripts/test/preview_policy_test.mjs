@@ -263,7 +263,7 @@ test("preview templates expose no host ports or production telemetry and protect
   }
   assert.match(workflow, /credential\.https:\/\/github\.com\.helper/);
   assert.match(workflow, /persist-credentials: false/);
-  assert.match(workflow, /node --test scripts\/test\/preview_policy_test.mjs/);
+  assert.match(workflow, /run: make test-production-config/);
   assert.match(previewWorkflow, /ref: main[\s\S]*persist-credentials: false/);
   const gatewayDockerfile = await readFile(new URL("../../Dockerfile", import.meta.url), "utf8");
   const frontendDockerfile = await readFile(new URL("../../frontend/Dockerfile", import.meta.url), "utf8");
