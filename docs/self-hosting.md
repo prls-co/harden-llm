@@ -55,11 +55,16 @@ and [worker readiness procedure](cpa-batch-jobs.md#21-production-controller-roll
    The command's `outstanding` value counts current V2 permits.
 3. Check and, when reviewed differences require it, apply
    `--services harden-llm-gateway --expected-release "$release_sha"`.
-   With the base descriptor alone, start at this gateway stage. For changed
-   web inputs set the web image override, expected image ID and both web
-   release variables to its accepted identity, then check/apply web with `web_sha`.
-   At the v0.2.1 checkpoint gateway and worker ran `c43f467` while web
-   retained `4cdb11c`. Verify final scoped equivalence, identities and HTTP health.
+   With the base descriptor alone, start at this gateway stage. Only when the
+   approved production scope includes a separately certified web image (such as
+   changed Phoenix sources, locked dependencies, OpenAPI schema, base images or
+   runtime OS packages), set the web image override, expected image ID and both
+   web release variables to its accepted identity, then check/apply web with
+   `web_sha`. At the `v0.2.2` checkpoint gateway and worker ran `713e8ea` while
+   production retained Phoenix `4cdb11c` (`bcfd4be` changed only build-stage
+   Git credential wiring and `mix deps.compile` layer steps in
+   `frontend/Dockerfile`, rebuilding preview web without expanding production
+   scope). Verify final scoped equivalence, identities and HTTP health.
 4. For rollback first confirm prior schema and batch compatibility. Restore
    just the matching gateway/worker image and release fields in the current
    descriptor. Batch installations repeat worker, readiness and gateway stages.

@@ -26,7 +26,9 @@ decision.
 
 ## 2. Artifact and production identity
 
-The production gateway and batch worker run `v0.2.1` at `c43f467a1210ea4ccb4312669a41aedd9b1bbe01`. Phoenix retains its `v0.2.0` image from `4cdb11c3fcabf22a2d902ae55a36514d63138f63`. The [PR #191 production receipt](evidence/harden-llm/pr-191/production-release/receipt.json) identifies each component, its image and its acceptance checks. The private pre-rollout descriptor is retained as `checkpoints/production-before-v0.2.1.json` alongside the production descriptor.
+The production gateway and batch worker run `v0.2.2` at `713e8ea9d0afb46517f6e2050f412ab6f60d472e` (`sha256:ca0210dd593c7323b7404096803cc0aa75fe6a60eaf2ee0141bb3b83b3fa396f`). Phoenix retains its `v0.2.0` image from `4cdb11c3fcabf22a2d902ae55a36514d63138f63` under gateway/worker-scoped promotion (`KER-IBD-004`): Phoenix application sources, `mix.exs`/`mix.lock`, base images, runtime OS packages and `api/openapi.yaml` stayed unchanged, and only build-stage credential helper and `mix deps.compile` layer steps in `frontend/Dockerfile` (`bcfd4be`) changed since `v0.2.0`. The [PR #193 production receipt](evidence/harden-llm/pr-193/production-release/receipt.json) identifies each component, its image and its acceptance checks. The private pre-rollout descriptor is retained as `checkpoints/production-before-v0.2.2.json` alongside the production descriptor.
+
+The preceding `v0.2.1` gateway and batch worker release ran `c43f467a1210ea4ccb4312669a41aedd9b1bbe01` ([PR #191 production receipt](evidence/harden-llm/pr-191/production-release/receipt.json)).
 
 The [issue #188 receipt](evidence/harden-llm/issue-188/production-release/receipt.json) records the previous rollout of all three components.
 

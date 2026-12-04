@@ -1,0 +1,257 @@
+{
+  "version": "v0.2.2",
+  "branch": "main",
+  "source": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+  "verifiedAt": "2026-12-04T07:27:30Z",
+  "pullRequest": {
+    "url": "https://github.com/prls-co/harden-llm/pull/193",
+    "mergedAt": "2026-12-04T05:58:55Z",
+    "head": "a8f52d22566c4fcb4236eee04ab84ed57423aa0f",
+    "closeoutNoteRef": "refs/notes/hllm-runtime-closeout"
+  },
+  "certification": {
+    "mainChecks": [
+      {
+        "name": "Harden-LLM test hierarchy",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/47283843827",
+        "conclusion": "success",
+        "headSha": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      },
+      {
+        "name": "CodeQL",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/47283843472",
+        "conclusion": "success",
+        "headSha": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      }
+    ],
+    "devChecks": [
+      {
+        "name": "Harden-LLM test hierarchy",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/47283839639",
+        "conclusion": "success",
+        "headSha": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      },
+      {
+        "name": "Harden-LLM branch environments",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/47284209737",
+        "conclusion": "success",
+        "headSha": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      }
+    ],
+    "releaseRun": "https://github.com/prls-co/harden-llm/actions/runs/47283846043/attempts/1",
+    "artifact": {
+      "id": 15817364661,
+      "name": "harden-llm-runner-reports-47283846043-1-release",
+      "digest": "sha256:9159e502951ac01d89744a9c686de46515061ab6cfc9679aaeecb1be8ef19bbf",
+      "size_in_bytes": 19614
+    },
+    "artifactDigestVerified": true,
+    "reports": [
+      {
+        "selector": "go-integration",
+        "taskCount": 1,
+        "sha256": "a36f17573cf6de972998499a11df7ffea7c59ac06bc34625301316da24ba5047",
+        "accepted": true
+      },
+      {
+        "selector": "go-integration-race",
+        "taskCount": 1,
+        "sha256": "51a5f8320039f418b5877f1aa9fff1464d3fb7c3452d084448a593b127fdb242",
+        "accepted": true
+      },
+      {
+        "selector": "release",
+        "taskCount": 30,
+        "sha256": "21f0ba4b16ccd08b6be1fbfe5e87b3a0beed998a071cd2596aa4d638340d943e",
+        "accepted": true
+      }
+    ],
+    "earlierReleaseRun": {
+      "url": "https://github.com/prls-co/harden-llm/actions/runs/47277816690/attempts/1",
+      "headSha": "9a59131452306a2f22a331defdb5b7c09119983f",
+      "conclusion": "failure",
+      "failingTask": "go-integration",
+      "failingTest": "TestTelemetryFailureIsolation",
+      "resolution": "OpenTelemetry BatchSpanProcessor used context.Background() in processQueue/drainQueue and TracerProvider.Shutdown skipped processor teardown when ctx was already expired. Added exportGate cancellation, reserved teardown time inside the caller deadline with concurrent provider shutdowns, and added synctest unit regressions in TEST-031."
+    },
+    "sameSourceLocalAndHostedPRQualification": true,
+    "prCloseoutHead": "a8f52d22566c4fcb4236eee04ab84ed57423aa0f"
+  },
+  "descriptor": {
+    "checkpoint": "checkpoints/production-before-v0.2.2.json",
+    "beforeSha256": "714721e8631615c7d6efc5d611fb6bef658a74bc62f6ed12db4c7d21c65c5c63",
+    "afterSha256": "51ed9313dafa9bcaa482bc5385101a5b724109efbb4a2f1ac31eab584491b44a"
+  },
+  "production": {
+    "url": "https://harden-llm.prls.co",
+    "previousGatewaySource": "c43f467a1210ea4ccb4312669a41aedd9b1bbe01",
+    "previousGatewayImage": "sha256:c72a08162d9beffcd5014110dec7a258fb73b080e8ebc1ea48bdc864f0d4c4e9",
+    "components": {
+      "harden-llm-gateway": {
+        "containerId": "99a0903d9d04ed5fdfb365663d17551c3bd87e4faa2c684b133a748749877100",
+        "image": "sha256:ca0210dd593c7323b7404096803cc0aa75fe6a60eaf2ee0141bb3b83b3fa396f",
+        "tag": "harden-llm-gateway:release-713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+        "startedAt": "2026-12-04T07:19:06.924961082Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "source": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+        "binaryVersion": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      },
+      "harden-llm-batch-worker": {
+        "containerId": "bcaa86560990353e99c5264af2ce74f39d4c4a68deb34e4d9e1c15ca5cf36053",
+        "image": "sha256:ca0210dd593c7323b7404096803cc0aa75fe6a60eaf2ee0141bb3b83b3fa396f",
+        "tag": "harden-llm-gateway:release-713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+        "startedAt": "2026-12-04T07:17:27.328479122Z",
+        "status": "running",
+        "health": null,
+        "restarts": 0,
+        "source": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+        "binaryVersion": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      },
+      "harden-llm-web": {
+        "containerId": "fe44edbe294e7dbb40cad73cf6fac8732154c5321a4200248198e0c0b658b154",
+        "image": "sha256:11f26505e22d01eba483ae3628d3ca12d3956a2ad8e484d0c3de48197d514c2e",
+        "tag": "harden-llm-web:release-4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+        "startedAt": "2026-11-24T18:10:02.623897405Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "source": "4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+        "retentionReason": "Phoenix application sources, mix.exs/mix.lock, base images, runtime OS packages and api/openapi.yaml stayed unchanged since v0.2.0; commit bcfd4be changed only build-stage credential helper and mix deps.compile steps in frontend/Dockerfile, so production used gateway/worker-scoped promotion (KER-IBD-004)."
+      }
+    },
+    "schema": {
+      "service": "gateway-schema",
+      "image": "sha256:ca0210dd593c7323b7404096803cc0aa75fe6a60eaf2ee0141bb3b83b3fa396f",
+      "tag": "harden-llm-gateway:release-713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+      "command": [
+        "schema"
+      ],
+      "workerApplyExitCode": 0,
+      "gatewayApplyExitCode": 0,
+      "verifiedBeforeApplicationStartup": true
+    },
+    "controllerEquivalent": {
+      "gatewayAndWorker": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+      "web": "4cdb11c3fcabf22a2d902ae55a36514d63138f63",
+      "supportServices": 5
+    },
+    "retainedSupportContainers": [
+      "otel-collector",
+      "loki",
+      "prometheus",
+      "tempo",
+      "grafana"
+    ],
+    "supportContainerStatus": {
+      "otel-collector": {
+        "containerId": "32daddb31bd7018423b62b1ee1ad270b2241fc777489b89bb33d005d7b73c1d3",
+        "image": "sha256:125bdbeb7590cc1952c5b3430ecf14063568980c2c93d5b38676cc0446ed8108",
+        "startedAt": "2026-11-14T21:40:25.525845168Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "loki": {
+        "containerId": "8398992c73d5fc0872c236e31c6d9bb18aea7d7ab601296694f6ed95751b59b3",
+        "image": "sha256:191d4fdfb7264f16989f0a57f320872620a5a7c2ceeec6229212c4190ec49b86",
+        "startedAt": "2026-11-14T21:40:25.907074317Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "prometheus": {
+        "containerId": "4122d08a7710d0466c98671073133b9d1e85cc060f11345bc589f16ccfdd2bfb",
+        "image": "sha256:69f5241418838263316593f7274a304b095c40bcf22e57272865da91bd60a8ac",
+        "startedAt": "2026-11-14T21:40:25.609991941Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "tempo": {
+        "containerId": "3a3d4416cbea42537c684220d5ae6f59910bfc8632ee234b0c349fa6df67eefc",
+        "image": "sha256:ee21727732c7a7199cb71c3eee9153bbf23f9b0b87619f0555a0cf21a67f1a33",
+        "startedAt": "2026-11-14T21:40:25.991980479Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "grafana": {
+        "containerId": "93c87fe0939c4bd5bc0099cd97101209d96f32f2f9d0ef6e6663129c861dc571",
+        "image": "sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2",
+        "startedAt": "2026-11-14T21:40:26.012653882Z",
+        "status": "running",
+        "restarts": 0
+      }
+    },
+    "worker": {
+      "pollers": {
+        "workflow": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "workflow"
+        },
+        "control": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "activity"
+        },
+        "provider": {
+          "ownedPollerCount": 1,
+          "polledAfterContainerStart": true,
+          "taskQueueType": "activity"
+        }
+      },
+      "poolId": "cpa-production",
+      "generation": 2,
+      "status": "v2_ready",
+      "outstanding": 0
+    },
+    "http": "TEST-435 and Portal /login HTTP 200 passed before and after rollout",
+    "inferenceCallsDuringAcceptance": 0,
+    "browserLayoutChecked": false
+  },
+  "dev": {
+    "url": "https://harden-llm-dev.prls.co",
+    "source": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+    "components": {
+      "gateway": {
+        "image": "harden-llm-preview-gateway:713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+        "imageID": "sha256:e6d77382ad20a42e6a2beed5d7aa3982287f4d2794862d3a0596c6836be75090",
+        "release": "713e8ea9d0afb46517f6e2050f412ab6f60d472e"
+      },
+      "web": {
+        "image": "harden-llm-preview-web:9a59131452306a2f22a331defdb5b7c09119983f",
+        "imageID": "sha256:3e751fc3208e3733f6de611ea7b61bb9c012e06da0e33168b1cd2e1928744ac0",
+        "release": "9a59131452306a2f22a331defdb5b7c09119983f"
+      }
+    },
+    "http": "/healthz 200, /readyz 200, / 302 to https://a.prls.co/login?return_to=https%3A%2F%2Fharden-llm-dev.prls.co%2F",
+    "inferenceCallsDuringAcceptance": 0,
+    "browserLayoutChecked": false
+  },
+  "publication": {
+    "tag": "v0.2.2",
+    "url": "https://github.com/prls-co/harden-llm/releases/tag/v0.2.2",
+    "publishedAt": "2026-12-04T07:21:29Z",
+    "module": {
+      "source": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+      "version": "v0.2.2",
+      "module": "github.com/prls-co/harden-llm",
+      "goProxyLatest": "v0.2.2",
+      "registryOrigin": "713e8ea9d0afb46517f6e2050f412ab6f60d472e",
+      "sum": "h1:s68Um6sQHA8BvZ0llAu5hs36tVcoKjnFI5ARhM2sJCs=",
+      "goModSum": "h1:KRN9tw2adFQ+BrhOTF8gISe9gS1bsfIUyuO6UnvhUBQ=",
+      "sumdbRecord": 72832541,
+      "zipSHA256": "ec8fe384cdc3d02c0ade936b904ae2a35a565ff344501d1a69703c27e4747c28",
+      "zipBytes": 4928228,
+      "installedConsumerContract": "accepted Responses reasoning summary and null aggregate recovery via httpclient",
+      "freshInstall": "github.com/prls-co/harden-llm/cmd/harden-llm-gateway",
+      "installedBuildInfo": {
+        "Path": "github.com/prls-co/harden-llm",
+        "Version": "v0.2.2",
+        "Sum": "h1:s68Um6sQHA8BvZ0llAu5hs36tVcoKjnFI5ARhM2sJCs="
+      },
+      "versionCommand": "dev",
+      "checksumsVerified": true,
+      "nativeRegressionFromDownloadedModule": true
+    }
+  }
+}
