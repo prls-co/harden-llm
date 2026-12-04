@@ -127,6 +127,10 @@ func TestTestTierPolicy(t *testing.T) {
 	}
 	for taskID := range selected {
 		task := byID[taskID]
+		// TEST-005: simultaneous cold Go compiles exhausted the hosted test budgets.
+		if strings.HasPrefix(taskID, "go-") && taskID != "go-build" && !contains(task.DependsOn, "go-build") {
+			t.Errorf("fast task %q must share the build prerequisite before its test timer starts", taskID)
+		}
 		if task.Tier != "T0" && task.Tier != "T1" && task.Tier != "T2" {
 			t.Errorf("fast task %q has expensive tier %q", taskID, task.Tier)
 		}

@@ -663,20 +663,23 @@ test("refuses an oversized diagnostic report without leaving a partial artifact"
   await assert.rejects(fs.stat(reportPath), { code: "ENOENT" });
 });
 
-test("TEST-049 fast Go suites reuse the unit build and can run independently", async () => {
+test("TEST-049 fast Go suites share one build and can run independently", async () => {
   const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
   const data = await fixture();
   const suites = ["go-parity", "go-api", "go-observability"];
   const fast = selectTasks(manifest, "fast");
-  const tasks = [...suites, "go-unit"].map((id) => {
+  for (const id of [...suites, "go-unit"]) {
+    assert.deepEqual(selectTasks(manifest, id).map((entry) => entry.id), ["go-build", id], `focused ${id}`);
+  }
+  const tasks = [...suites, "go-unit", "go-build"].map((id) => {
     const selected = fast.find((entry) => entry.id === id);
     assert.ok(selected, `fast gate must execute ${id}`);
-    assert.deepEqual(selectTasks(manifest, id).map((entry) => entry.id), [id], `focused ${id}`);
     return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
   });
   const result = await runFixture(data, tasks);
   assert.ok(result.accepted, JSON.stringify(result.firstFailure));
   const records = await events(data);
+  assert.ok(interval(records, "go-build").end < interval(records, "go-unit").start, "go-build");
   for (const id of suites) {
     assert.ok(interval(records, "go-unit").end < interval(records, id).start, id);
   }
@@ -702,7 +705,7 @@ test("TEST-049 fast runner contracts follow the selected frontend builds", async
     await t.test(buildID, async () => {
       assert.ok(!focused.some((entry) => entry.id === buildID));
       const data = await fixture();
-      const tasks = [contracts.id, "go-unit", buildID].map((id) => {
+      const tasks = [contracts.id, "go-unit", "go-build", buildID].map((id) => {
         const selected = fast.find((entry) => entry.id === id);
         return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
       });

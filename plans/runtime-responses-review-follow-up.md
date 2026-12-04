@@ -313,7 +313,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Verification link: TEST-257, TEST-049, TEST-275, EVAL-006
   - Verification mode: RED
   - Command/procedure: Use the P03.S03 replay block in §9 for `node --test scripts/test/run_progress_test.mjs`, `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` and `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs`. For EVAL-006 execute the separate historical subshell in §9 whose final command is `check_gate_status`.
-  - Expected result: Before CLI fixture isolation, the unrelated request fails the fixture assertion. With the current scheduling test and the `48ef14c` manifest, the Go ordering, focused selection and invalid-edge checks pass. Both `frontend-ui-package` and `frontend-deterministic` fail because contracts start first. Against the `84d8215` benchmark implementation, the interval assertion sees 30 ms instead of 65 ms. Against the `939236e` Bash helpers, EVAL-006 sees two zero statuses and exits 1.
+  - Expected result: Before CLI fixture isolation, the unrelated request fails the fixture assertion. With the `81e4924` scheduling test and the `48ef14c` manifest, the Go ordering, focused selection and invalid-edge checks pass. Both `frontend-ui-package` and `frontend-deterministic` fail because contracts start first. Against the `84d8215` benchmark implementation, the interval assertion sees 30 ms instead of 65 ms. Against the `939236e` Bash helpers, EVAL-006 sees two zero statuses and exits 1.
   - Evidence produced: Named REDs and the original hosted reports.
   - Stop/escalate condition: Keep fixture authorization, request-body assertions and timeout thresholds.
   - Unlocks: P03.S04
@@ -439,14 +439,14 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F check_gate_status operator_contract ordinary_contract search_contract history_probe final_gate
 ```
 
-For P03.S03, run this block from the repository root. It combines the current regressions with the specific unfixed source they exercise. The CLI fixture comes from `3b63dbc`; insert one GET with a bounded signal before its credential checks. The original request handler sees missing authorization and expects its synthetic bearer. The runner uses the `48ef14c` manifest, where Go selection already passes and each frontend ordering edge fails. The benchmark uses the current interval assertion with only its implementation taken from `84d8215`. Each Node command must exit 1 with its exact pass/fail population and zero skipped or cancelled cases. The two Go groups must pass and each frontend failure must report its event-order assertion. The complete block exits 0 only after matching the three historical regressions. The printed directory contains the three logs. For GREEN execute the same Node commands from the current checkout as listed in P03.S04.
+For P03.S03, run this block from the repository root. It combines the regressions from the qualified `81e4924` checkout with their unfixed implementations. That checkout predates the shared Go build prerequisite. The CLI fixture comes from `3b63dbc`; insert one GET with a bounded signal before its credential checks. The original request handler sees missing authorization and expects its synthetic bearer. The runner uses the `48ef14c` manifest, where Go selection already passes and each frontend ordering edge fails. The benchmark uses the interval assertion from that checkout with only its implementation taken from `84d8215`. Each Node command must exit 1 with its exact pass/fail population and zero skipped or cancelled cases. The two Go groups must pass and each frontend failure must report its event-order assertion. The complete block exits 0 only after matching the three historical regressions. The printed directory contains the three logs. For GREEN execute the same Node commands from the current checkout as listed in P03.S04.
 
 ```bash
 (
   set -euo pipefail
   scratch_red=$(mktemp -d)
   printf 'P03 RED evidence directory %s\n' "$scratch_red"
-  git archive HEAD scripts test frontend/packages/harden_llm_ui/assets/js | tar -x -C "$scratch_red"
+  git archive 81e492446c76c2491e81d8c3433308fcc919189f scripts test frontend/packages/harden_llm_ui/assets/js | tar -x -C "$scratch_red"
   git show 48ef14c:test/test-tiers.json > "$scratch_red/test/test-tiers.json"
   git show 84d8215:scripts/benchmark-test-feedback.mjs > "$scratch_red/scripts/benchmark-test-feedback.mjs"
   git show 3b63dbc:scripts/test/run_progress_test.mjs > "$scratch_red/scripts/test/run_progress_test.mjs"
