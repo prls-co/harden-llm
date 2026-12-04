@@ -260,6 +260,7 @@ git fetch --quiet origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtim
 receipt=$(git notes --ref=hllm-runtime-closeout show "$candidate")
 jq -e --arg sha "$candidate" '
   .localHead == $sha and .remoteHead == $sha and .hostedHead == $sha
+  and (.hostedAttempt | type == "number" and . >= 1)
   and .focusedPackages == 4 and .racePackages == 2
   and .roborev.head == $sha and .roborev.verdict == "pass" and .roborev.findings == 0
   and .controllerTests == 42 and .worktree == "clean"
@@ -269,14 +270,18 @@ jq -e --arg sha "$candidate" '
     and (.tasks | has("go-build") and length == 11))
   and (.localAndHostedReports | map(.manifestSha256) | unique | length == 1)' <<< "$receipt"
 run_id=$(jq -er '.hostedRun | split("/") | last' <<< "$receipt")
-gh run view "$run_id" --json headSha,conclusion,jobs |
-  jq -e --arg sha "$candidate" '.headSha == $sha and .conclusion == "success" and
-    any(.jobs[]; .name == "fast T0-T2" and .conclusion == "success")'
-gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "fast T0-T2") | .url'
+attempt=$(jq -er '.hostedAttempt' <<< "$receipt")
+attempt_api="repos/{owner}/{repo}/actions/runs/$run_id/attempts/$attempt"
+gh api "$attempt_api" | jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
+  .head_sha == $sha and .head_branch == $branch and .run_attempt == $n
+  and .path == ".github/workflows/test-hierarchy.yml"
+  and (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"'
+fast_job=$(jq -er '.fastJob' <<< "$receipt")
+gh api "$attempt_api/jobs" | jq -e --arg job "$fast_job" '
+  any(.jobs[]; .html_url == $job and .name == "fast T0-T2" and .conclusion == "success")'
 local_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "local")' <<< "$receipt")
 hosted_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "github-actions")' <<< "$receipt")
 local_report=${HLLM_LOCAL_REPORT:-$(jq -er '.path' <<< "$local_entry")}
-attempt=$(gh run view "$run_id" --json attempt --jq .attempt)
 evidence_dir=$(mktemp -d)
 gh run download "$run_id" --dir "$evidence_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
 hosted_report="$evidence_dir/$(basename "$(jq -er '.path' <<< "$hosted_entry")")"
@@ -292,8 +297,8 @@ expected_tasks=$(node --input-type=module -e '
   const manifest = JSON.parse(readFileSync("test/test-tiers.json", "utf8"));
   console.log(JSON.stringify(selectTasks(manifest, "fast").map(task => task.id).sort()));')
 for report in "$local_report" "$hosted_report"; do
-  jq -e --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" '
-    .accepted and .selector == "fast" and .seed == 104729
+  jq -e --arg sha "$candidate" --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" '
+    .accepted and .sourceSHA == $sha and .selector == "fast" and .seed == 104729
     and .manifestSHA256 == $digest and (.cleanupErrors | length == 0)
     and .firstFailure == null and .preflightFailure == null
     and ([.results[].taskId] | sort == $tasks)
@@ -303,7 +308,7 @@ git diff HEAD --name-status
 git status --short --branch
 ```
 
-The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
+Each raw report records the Git revision of its checkout at runner startup. A source archive records a null revision, so it cannot qualify a Git commit. The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
 
 ## 10. Requirements Traceability Matrix
 

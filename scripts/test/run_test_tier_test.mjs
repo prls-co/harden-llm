@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -612,6 +612,8 @@ describe("resource-aware tier runner", () => {
 
 test("writes a unique private run report by default with task and lifecycle timings", async () => {
   const data = await fixture();
+  const git = (...args) => execFileSync("git", ["-C", data.root, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
   const manifestPath = path.join(data.root, "report-manifest.json");
   const manifest = {
     schemaVersion: 1,
@@ -637,7 +639,8 @@ test("writes a unique private run report by default with task and lifecycle timi
   const logLines = [];
   console.log = (...values) => logLines.push(values.join(" "));
   try {
-    assert.equal(await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke"]), 0);
+    const status = await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke"]);
+    assert.equal(status, 0, logLines.at(-1));
   } finally {
     console.log = originalLog;
   }
@@ -649,11 +652,19 @@ test("writes a unique private run report by default with task and lifecycle timi
   assert.equal(metadata.mode & 0o777, 0o600, "diagnostic report files are private");
   const report = JSON.parse(await fs.readFile(reportPath, "utf8"));
   assert.equal(report.accepted, true);
+  assert.equal(report.sourceSHA, null, "a root without a commit has no checkout identity");
   assert.equal(report.results[0].taskId, "report-smoke");
   assert.equal(Number.isFinite(report.results[0].wallTimeMs), true);
   assert.deepEqual(report.cleanupWarnings, []);
   assert.deepEqual(report.results[0].cleanupWarnings, []);
   assert.deepEqual(report.lifecycleTimings, { dockerIdentityMs: null, daemonLockWaitMs: null, staleReceiptRecoveryMs: null });
+
+  git("-c", "core.hooksPath=/dev/null", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "fixture source");
+  const sourceSHA = git("rev-parse", "HEAD");
+  const checkoutReport = path.join(data.root, "checkout-report.json");
+  assert.equal(await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke", "--output", checkoutReport]), 0);
+  assert.equal(JSON.parse(await fs.readFile(checkoutReport, "utf8")).sourceSHA, sourceSHA);
 });
 
 test("refuses an oversized diagnostic report without leaving a partial artifact", async () => {

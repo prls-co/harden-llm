@@ -1636,6 +1636,12 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(usage());
     return 0;
   }
+  let sourceSHA = null;
+  try {
+    sourceSHA = currentSourceSHA(args.root);
+  } catch {
+    // Source archives can execute tests, but cannot attest to a Git checkout.
+  }
   const manifest = await loadManifest(args.manifest);
   manifest.__manifestSHA256 = await sha256File(args.manifest);
   const cancellation = watchProcessSignals();
@@ -1644,7 +1650,7 @@ export async function main(argv = process.argv.slice(2)) {
     delete process.env.PRIVATE_MODULE_TOKEN;
     const result = await runSelection({ ...args, manifest, credentials, signal: cancellation.signal });
     const reportPath = args.output ?? path.join(args.root, "tmp", "test-feedback", `runner-${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}.json`);
-    const output = { ...result, generatedAt: new Date().toISOString(), reportPath };
+    const output = { ...result, sourceSHA, generatedAt: new Date().toISOString(), reportPath };
     await writeRunReport(output, reportPath);
     console.log(JSON.stringify({ accepted: output.accepted, selector: output.selector, taskCount: output.results.length, failure: output.firstFailure, cleanupErrors: output.cleanupErrors, cleanupWarnings: output.cleanupWarnings, output: reportPath }));
     return output.accepted ? 0 : 1;
