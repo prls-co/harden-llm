@@ -526,16 +526,32 @@ Choose the feature branch's push or manual fast run from the list. With `run_id`
 gh run watch "$run_id" --exit-status
 attempt=$(gh run view "$run_id" --json attempt --jq .attempt)
 attempt_api="repos/{owner}/{repo}/actions/runs/$run_id/attempts/$attempt"
-gh api "$attempt_api" | jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
+attempt_json=$(gh api "$attempt_api")
+hosted_head=$(jq -er '.head_sha' <<< "$attempt_json")
+hosted_run=$(jq -er '.html_url' <<< "$attempt_json")
+jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
   .head_sha == $sha and .head_branch == $branch and .run_attempt == $n
   and .path == ".github/workflows/test-hierarchy.yml" and .conclusion == "success"
-  and (.event == "push" or .event == "workflow_dispatch")'
+  and (.event == "push" or .event == "workflow_dispatch")' <<< "$attempt_json"
 fast_job=$(gh api "$attempt_api/jobs" | jq -er '.jobs[] | select(.name == "fast T0-T2" and .conclusion == "success") | .html_url')
 artifact_dir=$(mktemp -d)
 gh run download "$run_id" --dir "$artifact_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
 ```
 
-Store the integer `attempt` as `hostedAttempt` and the URL in `fast_job` as `fastJob`. Use the downloaded report for the `github-actions` entry and the report named by the local gate for the `local` entry in `localAndHostedReports`. For each entry record its source, path, byte SHA-256, manifest SHA-256, seed, acceptance and observed task timings. Both raw reports must identify the candidate SHA and pass the report checks in §9 of `plans/runtime-responses-commit-readiness.md`. Record the local and remote branch SHAs and cache matrix with these results in the final receipt at `tmp/test-feedback/runtime-closeout/final-receipt.json`. Keep production, browser and live-provider acceptance separate. Fetch the existing published notes history first, then append the receipt once for the tested SHA. A concurrent non-fast-forward rejection requires reconciling the newer notes history before publishing. Preserve both writers’ receipts.
+Write the final receipt to `tmp/test-feedback/runtime-closeout/final-receipt.json` using the following observations.
+
+| Receipt fields | Evidence |
+| --- | --- |
+| `localHead`, `remoteHead` | Local gate's clean checkout and the remote feature-branch ref. |
+| `hostedHead`, `hostedRun`, `hostedAttempt`, `fastJob` | Save `hosted_head` (the pinned attempt's `head_sha`), `hosted_run` (its workflow-run `html_url`), integer `attempt` and `fast_job` from the commands above. |
+| `localAndHostedReports` | Two entries. Read the local gate's named report for `source: local` and the downloaded attempt artifact for `source: github-actions`. Record the original path, raw byte `sha256`, `manifestSha256`, `seed`, `accepted` and the `tasks` map of task ID to wall time in milliseconds. |
+| `focusedPackages`, `racePackages`, `controllerTests`, `format`, `lint`, `diffCheck`, `worktree` | Record counts from the local gates and their observed pass and cleanliness results. §9 of the commit-readiness plan defines the accepted types and values. |
+| `roborev` | Record the reviewed `head`, job, verdict and number of findings from that commit's review. |
+| `history`, `localLog` | Record the three fixtures, both writer digest sets, the nine reader outcomes with costs and digests, and the local gate log path. |
+
+Before adding a Git note, set `HLLM_RECEIPT_FILE` to the absolute path of this file and execute the EVAL-004 block in §9 of `plans/runtime-responses-commit-readiness.md` in a subshell. A failed check leaves the commit pending. For an independent read after publication, leave `HLLM_RECEIPT_FILE` unset and repeat EVAL-004 against the fetched Git note. Production, browser and live-provider acceptance have separate receipts.
+
+Fetch the existing published notes history first, then append the receipt once for the tested SHA. A concurrent non-fast-forward rejection requires reconciling the newer notes history before publishing. Preserve both writers’ receipts.
 
 ```bash
 git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout

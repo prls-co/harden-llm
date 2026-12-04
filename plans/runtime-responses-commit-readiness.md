@@ -256,8 +256,12 @@ candidate=$(git rev-parse HEAD)
 branch=fix/runtime-responses-closeout
 git merge-base --is-ancestor 68fe3c37c2f42192a16c84af83970e6e0b9c5d7d "$candidate"
 test "$(git ls-remote --exit-code origin "refs/heads/$branch" | cut -f1)" = "$candidate"
-git fetch --quiet origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
-receipt=$(git notes --ref=hllm-runtime-closeout show "$candidate")
+if [[ -n ${HLLM_RECEIPT_FILE:-} ]]; then
+  receipt=$(cat -- "$HLLM_RECEIPT_FILE")
+else
+  git fetch --quiet origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout
+  receipt=$(git notes --ref=hllm-runtime-closeout show "$candidate")
+fi
 jq -e --arg sha "$candidate" '
   .localHead == $sha and .remoteHead == $sha and .hostedHead == $sha
   and (.hostedAttempt | type == "number" and . >= 1)
