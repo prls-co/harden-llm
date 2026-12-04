@@ -298,7 +298,7 @@ expected_tasks=$(node --input-type=module -e '
   console.log(JSON.stringify(selectTasks(manifest, "fast").map(task => task.id).sort()));')
 for report in "$local_report" "$hosted_report"; do
   jq -e --arg sha "$candidate" --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" '
-    .accepted and .sourceSHA == $sha and .selector == "fast" and .seed == 104729
+    .accepted and .sourceSHA == $sha and .sourceClean == true and .selector == "fast" and .seed == 104729
     and .manifestSHA256 == $digest and (.cleanupErrors | length == 0)
     and .firstFailure == null and .preflightFailure == null
     and ([.results[].taskId] | sort == $tasks)
@@ -308,7 +308,7 @@ git diff HEAD --name-status
 git status --short --branch
 ```
 
-Each raw report records the Git revision of its checkout at runner startup. A source archive records a null revision, so it cannot qualify a Git commit. The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
+Each raw report records the Git revision at the test root. Qualification requires a clean root at startup and the same clean revision when execution ends. Dirty checkouts, unversioned trees and nested archives retain diagnostic reports. The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
 
 ## 10. Requirements Traceability Matrix
 

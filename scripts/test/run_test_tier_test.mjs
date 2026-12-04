@@ -653,18 +653,43 @@ test("writes a unique private run report by default with task and lifecycle timi
   const report = JSON.parse(await fs.readFile(reportPath, "utf8"));
   assert.equal(report.accepted, true);
   assert.equal(report.sourceSHA, null, "a root without a commit has no checkout identity");
+  assert.equal(report.sourceClean, null);
   assert.equal(report.results[0].taskId, "report-smoke");
   assert.equal(Number.isFinite(report.results[0].wallTimeMs), true);
   assert.deepEqual(report.cleanupWarnings, []);
   assert.deepEqual(report.results[0].cleanupWarnings, []);
   assert.deepEqual(report.lifecycleTimings, { dockerIdentityMs: null, daemonLockWaitMs: null, staleReceiptRecoveryMs: null });
 
+  await fs.writeFile(path.join(data.root, ".gitignore"), "tmp/\n");
+  git("add", ".");
   git("-c", "core.hooksPath=/dev/null", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
-    "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "fixture source");
+    "commit", "--quiet", "--no-gpg-sign", "-m", "fixture source");
   const sourceSHA = git("rev-parse", "HEAD");
-  const checkoutReport = path.join(data.root, "checkout-report.json");
-  assert.equal(await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke", "--output", checkoutReport]), 0);
-  assert.equal(JSON.parse(await fs.readFile(checkoutReport, "utf8")).sourceSHA, sourceSHA);
+  async function runReport(root, name, manifestFile = manifestPath) {
+    const output = path.join(data.root, "tmp", name + ".json");
+    assert.equal(await main(["--manifest", manifestFile, "--root", root, "--task", "report-smoke", "--output", output]), 0);
+    return JSON.parse(await fs.readFile(output, "utf8"));
+  }
+  const clean = await runReport(data.root, "clean");
+  assert.equal(clean.sourceSHA, sourceSHA);
+  assert.equal(clean.sourceClean, true);
+
+  const mutationManifest = path.join(data.root, "tmp", "mutation-manifest.json");
+  manifest.tasks[0].command = [process.execPath, "-e", "require('node:fs').appendFileSync(process.argv[1], 'changed')", data.eventsPath];
+  await fs.writeFile(mutationManifest, JSON.stringify(manifest));
+  const changed = await runReport(data.root, "changed", mutationManifest);
+  assert.equal(changed.sourceSHA, sourceSHA);
+  assert.equal(changed.sourceClean, false);
+
+  const dirty = await runReport(data.root, "dirty");
+  assert.equal(dirty.sourceSHA, sourceSHA);
+  assert.equal(dirty.sourceClean, false);
+
+  const nested = path.join(data.root, "tmp", "archive");
+  await fs.mkdir(nested);
+  const archive = await runReport(nested, "archive");
+  assert.equal(archive.sourceSHA, null);
+  assert.equal(archive.sourceClean, null);
 });
 
 test("refuses an oversized diagnostic report without leaving a partial artifact", async () => {

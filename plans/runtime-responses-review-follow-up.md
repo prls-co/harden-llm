@@ -520,9 +520,22 @@ gh workflow run test-hierarchy.yml --ref "$branch" -f suite=fast
 # After the run appears, use its actual ID from the list
 ```
 
-With `run_id` set to that returned ID, run `gh run watch "$run_id" --exit-status`, then `gh run view "$run_id" --json headSha,conclusion,jobs,url`. Compare the exact Git SHA locally, on the remote branch and on the successful fast job. Keep deployment, browser and live-provider acceptance outside this receipt.
+Choose the feature branch's push or manual fast run from the list. With `run_id` set to that ID, wait for completion and pin the qualifying attempt.
 
-After the two gates pass, record the local and hosted task results, cache matrix and all three SHAs in `tmp/test-feedback/runtime-closeout/final-receipt.json`. Fetch the existing published notes history first, then append the receipt once for the tested SHA. A concurrent non-fast-forward rejection requires reconciling the newer notes history before publishing. Preserve both writers’ receipts.
+```bash
+gh run watch "$run_id" --exit-status
+attempt=$(gh run view "$run_id" --json attempt --jq .attempt)
+attempt_api="repos/{owner}/{repo}/actions/runs/$run_id/attempts/$attempt"
+gh api "$attempt_api" | jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
+  .head_sha == $sha and .head_branch == $branch and .run_attempt == $n
+  and .path == ".github/workflows/test-hierarchy.yml" and .conclusion == "success"
+  and (.event == "push" or .event == "workflow_dispatch")'
+fast_job=$(gh api "$attempt_api/jobs" | jq -er '.jobs[] | select(.name == "fast T0-T2" and .conclusion == "success") | .html_url')
+artifact_dir=$(mktemp -d)
+gh run download "$run_id" --dir "$artifact_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
+```
+
+Store the integer `attempt` as `hostedAttempt` and the URL in `fast_job` as `fastJob`. Use the downloaded report for the `github-actions` entry and the report named by the local gate for the `local` entry in `localAndHostedReports`. For each entry record its source, path, byte SHA-256, manifest SHA-256, seed, acceptance and observed task timings. Both raw reports must identify the candidate SHA and pass the report checks in §9 of `plans/runtime-responses-commit-readiness.md`. Record the local and remote branch SHAs and cache matrix with these results in the final receipt at `tmp/test-feedback/runtime-closeout/final-receipt.json`. Keep production, browser and live-provider acceptance separate. Fetch the existing published notes history first, then append the receipt once for the tested SHA. A concurrent non-fast-forward rejection requires reconciling the newer notes history before publishing. Preserve both writers’ receipts.
 
 ```bash
 git fetch origin refs/notes/hllm-runtime-closeout:refs/notes/hllm-runtime-closeout

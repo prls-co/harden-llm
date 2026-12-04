@@ -1630,18 +1630,23 @@ function usage() {
   return "Usage: node scripts/run-test-tier.mjs --task fast|browser|release|live [--allow-browser] [--manifest PATH] [--root PATH] [--output PATH] [--seed N] [--candidate-slots N]";
 }
 
+function reportCheckout(root) {
+  const options = { cwd: root, encoding: "utf8" };
+  // An empty prefix identifies the worktree root. A nested extracted archive may have an enclosing repository.
+  const revision = spawnSync("git", ["rev-parse", "--show-prefix", "HEAD"], options);
+  const sourceSHA = revision.status === 0 && /^\n([a-f0-9]{40}|[a-f0-9]{64})\n$/.exec(revision.stdout)?.[1];
+  if (!sourceSHA) return { sourceSHA: null, sourceClean: null };
+  const status = spawnSync("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], options);
+  return { sourceSHA, sourceClean: status.status === 0 && status.stdout === "" };
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.help) {
     console.log(usage());
     return 0;
   }
-  let sourceSHA = null;
-  try {
-    sourceSHA = currentSourceSHA(args.root);
-  } catch {
-    // Source archives can execute tests, but cannot attest to a Git checkout.
-  }
+  const checkout = reportCheckout(args.root);
   const manifest = await loadManifest(args.manifest);
   manifest.__manifestSHA256 = await sha256File(args.manifest);
   const cancellation = watchProcessSignals();
@@ -1650,7 +1655,11 @@ export async function main(argv = process.argv.slice(2)) {
     delete process.env.PRIVATE_MODULE_TOKEN;
     const result = await runSelection({ ...args, manifest, credentials, signal: cancellation.signal });
     const reportPath = args.output ?? path.join(args.root, "tmp", "test-feedback", `runner-${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}.json`);
-    const output = { ...result, sourceSHA, generatedAt: new Date().toISOString(), reportPath };
+    if (checkout.sourceClean) {
+      const finished = reportCheckout(args.root);
+      checkout.sourceClean = finished.sourceClean === true && finished.sourceSHA === checkout.sourceSHA;
+    }
+    const output = { ...result, ...checkout, generatedAt: new Date().toISOString(), reportPath };
     await writeRunReport(output, reportPath);
     console.log(JSON.stringify({ accepted: output.accepted, selector: output.selector, taskCount: output.results.length, failure: output.firstFailure, cleanupErrors: output.cleanupErrors, cleanupWarnings: output.cleanupWarnings, output: reportPath }));
     return output.accepted ? 0 : 1;
