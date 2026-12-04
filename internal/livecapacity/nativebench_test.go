@@ -135,7 +135,7 @@ func TestNativeRecoveryProbeDoesNotWaitForAnIndependentSlowCall(t *testing.T) {
 func TestNativeWindowRefundsOnlyKnownRejections(t *testing.T) {
 	for _, kind := range []string{"rejected", "unconfirmed"} {
 		t.Run(kind, func(t *testing.T) {
-			// TEST-005: keep the scheduler and its 100 ms deadline on the same test clock.
+			// Keep the scheduler and its 100 ms deadline on the same test clock.
 			synctest.Test(t, func(t *testing.T) {
 				var count atomic.Int32
 				b := NativeBench{Directory: t.TempDir(), Events: io.Discard, Started: time.Now(), WindowBurst: 2, WindowDuration: time.Hour, FallbackPause: time.Millisecond, Call: func(ctx context.Context, prefix string, id, attempt int) NativeMeasurement {

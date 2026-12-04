@@ -37,7 +37,7 @@
 | REQ-005 | int | Aggregate-only reasoning metadata delivered to the typed Responses client has a usable summary shape. Malformed fresh results fail before caching. Malformed retained rows fail integrity checks with zero new dispatches or writes. Valid summaries and opaque extensions survive. |
 | REQ-006 | data | The three historical writer/reader combinations produce the nine statuses in section 8. Each reader preserves the stored bytes and performs zero provider calls and zero writes. |
 | REQ-007 | int | Operator instructions identify coherent gateway and worker images, staged readiness and rollback. Historical matrix, local, hosted and release evidence identify their actual source commits. |
-| REQ-008 | nfr | Every review finding has a recorded disposition. Each focused Go suite runs independently. All ten fast tasks keep their commands and budgets. The final tracked source, local fast/race results, hosted fast result and feature-branch head identify the same commit. |
+| REQ-008 | nfr | Every review finding has a recorded disposition. Each focused fast Go test lane selects the shared build and its own suite. The original ten fast tasks keep their commands and budgets. The integrated gate additionally selects `go-build`. The final tracked source, local fast/race results, hosted fast result and feature-branch head identify the same commit. |
 
 Fresh native admission failure uses HTTP 502 and `NATIVE_OUTPUT_INVALID`; failed cache admission uses Go `ErrCacheIntegrity`. Retain provider ledger evidence for work already dispatched. Preserve provider observation ordering and the gateway’s public-client boundary.
 
@@ -339,7 +339,7 @@ Estimates: 95/97 · 4/2 · 33/2/2 · 5 · Must · repository and hosted CI · 0.
   - Verification link: EVAL-006, TEST-279
   - Verification mode: VERIFY
   - Command/procedure: `check_gate_status` and `node scripts/verify-test-tiers.mjs`
-  - Expected result: Ten registered fast tasks and a scoped, clean commit.
+  - Expected result: Eleven selected fast tasks, including `go-build`, and a scoped, clean commit.
   - Evidence produced: Finding dispositions and commit ID.
   - Stop/escalate condition: Unrelated or missing source blocks qualification.
   - Unlocks: P03.S06
@@ -404,7 +404,7 @@ Run from the repository root. Go uses `-count=1`, the default test timeout, scri
 | TEST-257 Headless CLI | integration | REQ-008 | `scripts/test/run_progress_test.mjs` | `node --test scripts/test/run_progress_test.mjs` | Private loopback, inert token and local subprocess. Expect GET 404, zero/one Responses calls and terminal SSE. | 1–15 s |
 | TEST-049 Selected task order | integration | REQ-008 | `scripts/test/run_test_tier_test.mjs` | `node --test --test-name-pattern 'TEST-049 fast' scripts/test/run_test_tier_test.mjs` | Real manifest and owned fixture processes. Assert focused membership, event order and invalid-edge rejection. | 1–10 s |
 | TEST-275 Elapsed time | unit | REQ-008 | `scripts/test/test_resource_measurement_test.mjs` | `node --test --test-name-pattern 'TEST-275 parallel benchmark' scripts/test/test_resource_measurement_test.mjs` | Fixed intervals yield 65 and 35 ms. A missing multi-task interval gives an unaccepted measurement. | <2 s |
-| TEST-279 Registration | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | Real manifest registers ten fast tasks and passes repository selection checks. | 2–30 s |
+| TEST-279 Registration | static | REQ-008 | `scripts/verify-test-tiers.mjs` | `node scripts/verify-test-tiers.mjs` | The fast selection includes the ten original tasks and `go-build` and passes repository selection checks. | 2–30 s |
 
 ### 7.4 Operator reading
 
