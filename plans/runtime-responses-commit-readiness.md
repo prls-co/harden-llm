@@ -273,8 +273,12 @@ jq -e --arg sha "$candidate" '
   and all(.localAndHostedReports[]; .accepted and .seed == 104729
     and (.tasks | has("go-build") and length == 11))
   and (.localAndHostedReports | map(.manifestSha256) | unique | length == 1)' <<< "$receipt"
-run_id=$(jq -er '.hostedRun | split("/") | last' <<< "$receipt")
 attempt=$(jq -er '.hostedAttempt' <<< "$receipt")
+repo_url=$(gh repo view --json url --jq .url)
+run_id=$(jq -er --arg prefix "$repo_url/actions/runs/" --argjson attempt "$attempt" '
+  .hostedRun | select(startswith($prefix)) | ltrimstr($prefix)
+  | capture("^(?<id>[1-9][0-9]*)(/attempts/(?<n>[1-9][0-9]*))?$")
+  | select(.n == null or (.n | tonumber) == $attempt) | .id' <<< "$receipt")
 attempt_api="repos/{owner}/{repo}/actions/runs/$run_id/attempts/$attempt"
 gh api "$attempt_api" | jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
   .head_sha == $sha and .head_branch == $branch and .run_attempt == $n
@@ -300,12 +304,16 @@ expected_tasks=$(node --input-type=module -e '
   import {selectTasks} from "./scripts/run-test-tier.mjs";
   const manifest = JSON.parse(readFileSync("test/test-tiers.json", "utf8"));
   console.log(JSON.stringify(selectTasks(manifest, "fast").map(task => task.id).sort()));')
-for report in "$local_report" "$hosted_report"; do
-  jq -e --arg sha "$candidate" --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" '
+for entry in "$local_entry" "$hosted_entry"; do
+  report="$local_report"
+  if [[ $(jq -r .source <<< "$entry") == github-actions ]]; then report="$hosted_report"; fi
+  jq -e --arg sha "$candidate" --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" --argjson entry "$entry" '
     .accepted and .sourceSHA == $sha and .sourceClean == true and .selector == "fast" and .seed == 104729
     and .manifestSHA256 == $digest and (.cleanupErrors | length == 0)
     and .firstFailure == null and .preflightFailure == null
     and ([.results[].taskId] | sort == $tasks)
+    and ($entry.accepted == .accepted and $entry.seed == .seed and $entry.manifestSha256 == .manifestSHA256)
+    and ($entry.tasks == (.results | map({key: .taskId, value: .wallTimeMs}) | from_entries))
     and all(.results[]; .status == 0 and (.timedOut | not) and .cleanupError == null)' "$report"
 done
 git diff HEAD --name-status

@@ -528,7 +528,7 @@ attempt=$(gh run view "$run_id" --json attempt --jq .attempt)
 attempt_api="repos/{owner}/{repo}/actions/runs/$run_id/attempts/$attempt"
 attempt_json=$(gh api "$attempt_api")
 hosted_head=$(jq -er '.head_sha' <<< "$attempt_json")
-hosted_run=$(jq -er '.html_url' <<< "$attempt_json")
+hosted_run=$(gh run view "$run_id" --json url --jq .url)
 jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
   .head_sha == $sha and .head_branch == $branch and .run_attempt == $n
   and .path == ".github/workflows/test-hierarchy.yml" and .conclusion == "success"
@@ -543,7 +543,7 @@ Write the final receipt to `tmp/test-feedback/runtime-closeout/final-receipt.jso
 | Receipt fields | Evidence |
 | --- | --- |
 | `localHead`, `remoteHead` | Local gate's clean checkout and the remote feature-branch ref. |
-| `hostedHead`, `hostedRun`, `hostedAttempt`, `fastJob` | Save `hosted_head` (the pinned attempt's `head_sha`), `hosted_run` (its workflow-run `html_url`), integer `attempt` and `fast_job` from the commands above. |
+| `hostedHead`, `hostedRun`, `hostedAttempt`, `fastJob` | Save `hosted_head` (the pinned attempt's `head_sha`), `hosted_run` (the canonical URL from the workflow-run lookup), integer `attempt` and `fast_job` from the commands above. |
 | `localAndHostedReports` | Two entries. Read the local gate's named report for `source: local` and the downloaded attempt artifact for `source: github-actions`. Record the original path, raw byte `sha256`, `manifestSha256`, `seed`, `accepted` and the `tasks` map of task ID to wall time in milliseconds. |
 | `focusedPackages`, `racePackages`, `controllerTests`, `format`, `lint`, `diffCheck`, `worktree` | Record counts from the local gates and their observed pass and cleanliness results. §9 of the commit-readiness plan defines the accepted types and values. |
 | `roborev` | Record the reviewed `head`, job, verdict and number of findings from that commit's review. |
