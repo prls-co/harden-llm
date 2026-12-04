@@ -253,7 +253,18 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 				runtime.reporter.report(provider.signal, "flush")
 				shutdownErrors = append(shutdownErrors, err)
 			}
-			if err := provider.stop(ctx); err != nil {
+			stopCtx := ctx
+			var cancelStop context.CancelFunc
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				runtime.gate.abort(ctxErr)
+				shutdownErrors = append(shutdownErrors, ctxErr)
+				stopCtx, cancelStop = context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+			}
+			err := provider.stop(stopCtx)
+			if cancelStop != nil {
+				cancelStop()
+			}
+			if err != nil {
 				runtime.reporter.report(provider.signal, "shutdown")
 				shutdownErrors = append(shutdownErrors, err)
 			}
@@ -323,6 +334,11 @@ func (gate *exportGate) run(ctx context.Context, fn func(context.Context) error)
 		stop()
 		cancel(nil)
 	}()
+	if gate.ctx.Err() != nil {
+		cause := context.Cause(gate.ctx)
+		cancel(cause)
+		return cause
+	}
 	return fn(merged)
 }
 

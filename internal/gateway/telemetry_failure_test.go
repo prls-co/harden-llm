@@ -129,66 +129,121 @@ func TestTelemetryFailureIsolation(t *testing.T) {
 }
 
 func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T) {
-	traceState := newBlockingExportState("trace-secret")
-	metricState := newBlockingExportState("metric-secret")
-	logState := newBlockingExportState("log-secret")
-	var stdout, stderr bytes.Buffer
-	telemetryRuntime, err := NewTelemetryRuntime(context.Background(), TelemetryRuntimeConfig{
-		ServiceName: "harden-llm-gateway", Environment: "test", Release: "test",
-		Stdout: &stdout, Stderr: &stderr,
-		TraceExporter:  &blockingTraceExporter{state: traceState},
-		MetricExporter: &blockingMetricExporter{state: metricState},
-		LogExporter:    &blockingLogExporter{state: logState},
-		ExportInterval: 10 * time.Millisecond,
-		BatchInterval:  10 * time.Millisecond,
-		ExportTimeout:  5 * time.Second,
+	t.Run("cancels blocked and queued exports after caller deadline", func(t *testing.T) {
+		traceState := newBlockingExportState("trace-secret")
+		metricState := newBlockingExportState("metric-secret")
+		logState := newBlockingExportState("log-secret")
+		var stdout, stderr bytes.Buffer
+		telemetryRuntime, err := NewTelemetryRuntime(context.Background(), TelemetryRuntimeConfig{
+			ServiceName: "harden-llm-gateway", Environment: "test", Release: "test",
+			Stdout: &stdout, Stderr: &stderr,
+			TraceExporter:  &blockingTraceExporter{state: traceState},
+			MetricExporter: &blockingMetricExporter{state: metricState},
+			LogExporter:    &blockingLogExporter{state: logState},
+			ExportInterval: 10 * time.Millisecond,
+			BatchInterval:  10 * time.Millisecond,
+			ExportTimeout:  5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		telemetryRuntime.Logger().InfoContext(ctx, "blocked-log")
+		_, span := telemetryRuntime.TracerProvider().Tracer("deadline-expiry").Start(ctx, "blocked-span")
+		span.End()
+		counter, err := telemetryRuntime.MeterProvider().Meter("deadline-expiry").Int64Counter("deadline_expiry.events")
+		if err != nil {
+			t.Fatal(err)
+		}
+		counter.Add(ctx, 1)
+
+		states := map[string]*blockingExportState{
+			"traces": traceState, "metrics": metricState, "logs": logState,
+		}
+		for name, state := range states {
+			select {
+			case <-state.started:
+			case <-time.After(time.Second):
+				t.Fatalf("%s exporter did not start", name)
+			}
+		}
+
+		tracer := telemetryRuntime.TracerProvider().Tracer("deadline-expiry")
+		for range TelemetryBatchSize * 2 {
+			_, queued := tracer.Start(ctx, "queued-span")
+			queued.End()
+			telemetryRuntime.Logger().Info("queued-log")
+		}
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		shutdownErr := telemetryRuntime.Shutdown(shutdownCtx)
+		if !errors.Is(shutdownErr, context.DeadlineExceeded) || !errors.Is(shutdownCtx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("expected caller deadline expiry, got err=%v ctxErr=%v", shutdownErr, shutdownCtx.Err())
+		}
+		if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+			t.Fatalf("shutdown ignored caller deadline: %v", elapsed)
+		}
+		callsAtReturn := make(map[string]int64, len(states))
+		for name, state := range states {
+			if active := state.active.Load(); active != 0 {
+				t.Fatalf("%s exporter retained %d blocked calls after shutdown deadline", name, active)
+			}
+			callsAtReturn[name] = state.calls.Load()
+		}
+		for name, state := range states {
+			select {
+			case <-state.shutdownDone:
+			case <-time.After(time.Second):
+				t.Fatalf("%s processor did not finish draining and shutting down", name)
+			}
+			if got := state.calls.Load(); got != callsAtReturn[name] {
+				t.Fatalf("%s exporter received %d calls after shutdown cancellation, want %d", name, got, callsAtReturn[name])
+			}
+			if active := state.active.Load(); active != 0 {
+				t.Fatalf("%s exporter retained %d active calls after worker shutdown", name, active)
+			}
+		}
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	telemetryRuntime.Logger().InfoContext(ctx, "blocked-log")
-	_, span := telemetryRuntime.TracerProvider().Tracer("deadline-expiry").Start(ctx, "blocked-span")
-	span.End()
-	counter, err := telemetryRuntime.MeterProvider().Meter("deadline-expiry").Int64Counter("deadline_expiry.events")
-	if err != nil {
-		t.Fatal(err)
-	}
-	counter.Add(ctx, 1)
 
-	for name, state := range map[string]*blockingExportState{
-		"traces": traceState, "metrics": metricState, "logs": logState,
-	} {
-		select {
-		case <-state.started:
-		case <-time.After(time.Second):
-			t.Fatalf("%s exporter did not start", name)
+	t.Run("completes queued exports when caller budget suffices", func(t *testing.T) {
+		release := make(chan struct{})
+		traceState := newBlockingExportState("trace-secret")
+		traceState.release = release
+		logState := newBlockingExportState("log-secret")
+		logState.release = release
+		metricState := newBlockingExportState("metric-secret")
+		metricState.release = release
+		telemetryRuntime, err := NewTelemetryRuntime(context.Background(), TelemetryRuntimeConfig{
+			ServiceName: "harden-llm-gateway", Environment: "test", Release: "test",
+			TraceExporter:  &blockingTraceExporter{state: traceState},
+			MetricExporter: &blockingMetricExporter{state: metricState},
+			LogExporter:    &blockingLogExporter{state: logState},
+			ExportInterval: 10 * time.Millisecond,
+			BatchInterval:  10 * time.Millisecond,
+			ExportTimeout:  5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
+		ctx := context.Background()
+		telemetryRuntime.Logger().InfoContext(ctx, "queued-log")
+		_, span := telemetryRuntime.TracerProvider().Tracer("budget-ok").Start(ctx, "queued-span")
+		span.End()
+		<-traceState.started
+		<-logState.started
+		time.AfterFunc(20*time.Millisecond, func() { close(release) })
 
-	tracer := telemetryRuntime.TracerProvider().Tracer("deadline-expiry")
-	for range TelemetryBatchSize * 2 {
-		_, queued := tracer.Start(ctx, "queued-span")
-		queued.End()
-		telemetryRuntime.Logger().Info("queued-log")
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	if err := telemetryRuntime.Shutdown(shutdownCtx); err == nil {
-		t.Fatal("expected shutdown deadline error")
-	}
-	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
-		t.Fatalf("shutdown ignored caller deadline: %v", elapsed)
-	}
-	for name, state := range map[string]*blockingExportState{
-		"traces": traceState, "metrics": metricState, "logs": logState,
-	} {
-		if active := state.active.Load(); active != 0 {
-			t.Fatalf("%s exporter retained %d blocked calls after shutdown deadline", name, active)
+		shutdownCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if err := telemetryRuntime.Shutdown(shutdownCtx); err != nil {
+			t.Fatalf("expected clean shutdown within budget, got %v", err)
 		}
-	}
+		if traceState.succeeded.Load() == 0 || logState.succeeded.Load() == 0 {
+			t.Fatalf("expected queued exports to succeed within budget: traces=%d logs=%d", traceState.succeeded.Load(), logState.succeeded.Load())
+		}
+	})
 }
 
 func failureIsolationProvider(context.Context) (string, error) {
@@ -196,24 +251,47 @@ func failureIsolationProvider(context.Context) (string, error) {
 }
 
 type blockingExportState struct {
-	secret   string
-	started  chan struct{}
-	start    sync.Once
-	active   atomic.Int64
-	maxBatch atomic.Int64
+	secret       string
+	started      chan struct{}
+	start        sync.Once
+	release      <-chan struct{}
+	shutdownDone chan struct{}
+	shutdownOnce sync.Once
+	calls        atomic.Int64
+	active       atomic.Int64
+	succeeded    atomic.Int64
+	maxBatch     atomic.Int64
 }
 
 func newBlockingExportState(secret string) *blockingExportState {
-	return &blockingExportState{secret: secret, started: make(chan struct{})}
+	return &blockingExportState{
+		secret:       secret,
+		started:      make(chan struct{}),
+		shutdownDone: make(chan struct{}),
+	}
+}
+
+func (state *blockingExportState) markShutdown() {
+	state.shutdownOnce.Do(func() { close(state.shutdownDone) })
 }
 
 func (state *blockingExportState) block(ctx context.Context, batchSize int) error {
+	state.calls.Add(1)
 	state.start.Do(func() { close(state.started) })
 	state.active.Add(1)
 	defer state.active.Add(-1)
 	for current := state.maxBatch.Load(); int64(batchSize) > current; current = state.maxBatch.Load() {
 		if state.maxBatch.CompareAndSwap(current, int64(batchSize)) {
 			break
+		}
+	}
+	if state.release != nil {
+		select {
+		case <-state.release:
+			state.succeeded.Add(1)
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", state.secret, ctx.Err())
 		}
 	}
 	<-ctx.Done()
@@ -225,7 +303,10 @@ type blockingTraceExporter struct{ state *blockingExportState }
 func (exporter *blockingTraceExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
 	return exporter.state.block(ctx, len(spans))
 }
-func (*blockingTraceExporter) Shutdown(context.Context) error { return nil }
+func (exporter *blockingTraceExporter) Shutdown(context.Context) error {
+	exporter.state.markShutdown()
+	return nil
+}
 
 type blockingMetricExporter struct{ state *blockingExportState }
 
@@ -239,7 +320,10 @@ func (exporter *blockingMetricExporter) Export(ctx context.Context, _ *metricdat
 	return exporter.state.block(ctx, 1)
 }
 func (*blockingMetricExporter) ForceFlush(context.Context) error { return nil }
-func (*blockingMetricExporter) Shutdown(context.Context) error   { return nil }
+func (exporter *blockingMetricExporter) Shutdown(context.Context) error {
+	exporter.state.markShutdown()
+	return nil
+}
 
 type blockingLogExporter struct{ state *blockingExportState }
 
@@ -247,4 +331,7 @@ func (exporter *blockingLogExporter) Export(ctx context.Context, records []sdklo
 	return exporter.state.block(ctx, len(records))
 }
 func (*blockingLogExporter) ForceFlush(context.Context) error { return nil }
-func (*blockingLogExporter) Shutdown(context.Context) error   { return nil }
+func (exporter *blockingLogExporter) Shutdown(context.Context) error {
+	exporter.state.markShutdown()
+	return nil
+}
