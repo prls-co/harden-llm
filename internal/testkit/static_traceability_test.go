@@ -47,12 +47,70 @@ func TestTraceability(t *testing.T) {
 		t.Fatalf("parse implementation status: %v", err)
 	}
 
+	targetIDs := collectTargetTestIDs(t, root)
+
+	phaseIDs := map[string][]string{
+		"P00": {"TEST-001", "TEST-002", "TEST-003", "TEST-004", "TEST-005"},
+		"P01": {"TEST-006", "TEST-007", "TEST-008", "TEST-009", "TEST-010", "TEST-011"},
+		"P02": {"TEST-012", "TEST-013", "TEST-014", "TEST-015", "TEST-016", "TEST-019"},
+		"P03": {"TEST-020", "TEST-021", "TEST-022", "TEST-040"},
+		"P04": {"TEST-023", "TEST-024", "TEST-025", "TEST-026", "TEST-027"},
+		"P05": {"TEST-028", "TEST-029", "TEST-030", "TEST-031", "TEST-032"},
+		"P06": {"TEST-033", "TEST-034"},
+		"P07": {"TEST-035", "TEST-036", "TEST-037", "TEST-038", "TEST-039"},
+		"P08": {"TEST-057", "TEST-058", "TEST-059", "TEST-060", "TEST-061"},
+	}
+	for _, phase := range status.CompletedPhases {
+		for _, id := range phaseIDs[phase] {
+			if !targetIDs[id] {
+				t.Errorf("completed phase %s has no target test carrying %s", phase, id)
+			}
+		}
+	}
+
+	t.Run("prefixed checkout roots still discover active tests", func(t *testing.T) {
+		parent := t.TempDir()
+		for _, checkoutName := range []string{"_harden-llm", ".harden-llm", "testdata"} {
+			checkoutRoot := filepath.Join(parent, checkoutName)
+			activeFile := filepath.Join(checkoutRoot, "internal", "sample", "sample_test.go")
+			if err := os.MkdirAll(filepath.Dir(activeFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(activeFile, []byte("package sample_test\n// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-005\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, skippedRel := range []string{
+				filepath.Join("internal", "sample", "testdata", "archived_test.go"),
+				filepath.Join("_scratch", "scratch_test.go"),
+				filepath.Join(".cache", "cached_test.go"),
+			} {
+				skippedFile := filepath.Join(checkoutRoot, skippedRel)
+				if err := os.MkdirAll(filepath.Dir(skippedFile), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(skippedFile, []byte("package ignored_test\n// TEST-999 without spec tag\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			discovered := collectTargetTestIDs(t, checkoutRoot)
+			if !discovered["TEST-005"] {
+				t.Fatalf("checkout %q did not discover active TEST-005", checkoutName)
+			}
+			if discovered["TEST-999"] {
+				t.Fatalf("checkout %q did not skip excluded descendant directories", checkoutName)
+			}
+		}
+	})
+}
+
+func collectTargetTestIDs(t *testing.T, root string) map[string]bool {
+	t.Helper()
 	targetIDs := make(map[string]bool)
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
+		if path != root && entry.IsDir() && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
 			return filepath.SkipDir
 		}
 		if entry.IsDir() || !strings.HasSuffix(path, "_test.go") {
@@ -83,25 +141,7 @@ func TestTraceability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	phaseIDs := map[string][]string{
-		"P00": {"TEST-001", "TEST-002", "TEST-003", "TEST-004", "TEST-005"},
-		"P01": {"TEST-006", "TEST-007", "TEST-008", "TEST-009", "TEST-010", "TEST-011"},
-		"P02": {"TEST-012", "TEST-013", "TEST-014", "TEST-015", "TEST-016", "TEST-019"},
-		"P03": {"TEST-020", "TEST-021", "TEST-022", "TEST-040"},
-		"P04": {"TEST-023", "TEST-024", "TEST-025", "TEST-026", "TEST-027"},
-		"P05": {"TEST-028", "TEST-029", "TEST-030", "TEST-031", "TEST-032"},
-		"P06": {"TEST-033", "TEST-034"},
-		"P07": {"TEST-035", "TEST-036", "TEST-037", "TEST-038", "TEST-039"},
-		"P08": {"TEST-057", "TEST-058", "TEST-059", "TEST-060", "TEST-061"},
-	}
-	for _, phase := range status.CompletedPhases {
-		for _, id := range phaseIDs[phase] {
-			if !targetIDs[id] {
-				t.Errorf("completed phase %s has no target test carrying %s", phase, id)
-			}
-		}
-	}
+	return targetIDs
 }
 
 func backendTestIDs(text string) []string {

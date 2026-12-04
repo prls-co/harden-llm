@@ -2,13 +2,13 @@
 
 import assert from "node:assert/strict";
 import { after, afterEach, describe, test } from "node:test";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { main, watchProcessSignals, resourceCleanupOptions, resolvedCommand, runCommand, runTasks, validateManifest, writeRunReport } from "../run-test-tier.mjs";
+import { main, selectTasks, watchProcessSignals, resourceCleanupOptions, resolvedCommand, runCommand, runTasks, validateManifest, writeRunReport } from "../run-test-tier.mjs";
 
 const TEST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const fixtureSource = `
@@ -612,6 +612,8 @@ describe("resource-aware tier runner", () => {
 
 test("writes a unique private run report by default with task and lifecycle timings", async () => {
   const data = await fixture();
+  const git = (...args) => execFileSync("git", ["-C", data.root, ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet");
   const manifestPath = path.join(data.root, "report-manifest.json");
   const manifest = {
     schemaVersion: 1,
@@ -637,7 +639,8 @@ test("writes a unique private run report by default with task and lifecycle timi
   const logLines = [];
   console.log = (...values) => logLines.push(values.join(" "));
   try {
-    assert.equal(await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke"]), 0);
+    const status = await main(["--manifest", manifestPath, "--root", data.root, "--task", "report-smoke"]);
+    assert.equal(status, 0, logLines.at(-1));
   } finally {
     console.log = originalLog;
   }
@@ -649,11 +652,44 @@ test("writes a unique private run report by default with task and lifecycle timi
   assert.equal(metadata.mode & 0o777, 0o600, "diagnostic report files are private");
   const report = JSON.parse(await fs.readFile(reportPath, "utf8"));
   assert.equal(report.accepted, true);
+  assert.equal(report.sourceSHA, null, "a root without a commit has no checkout identity");
+  assert.equal(report.sourceClean, null);
   assert.equal(report.results[0].taskId, "report-smoke");
   assert.equal(Number.isFinite(report.results[0].wallTimeMs), true);
   assert.deepEqual(report.cleanupWarnings, []);
   assert.deepEqual(report.results[0].cleanupWarnings, []);
   assert.deepEqual(report.lifecycleTimings, { dockerIdentityMs: null, daemonLockWaitMs: null, staleReceiptRecoveryMs: null });
+
+  await fs.writeFile(path.join(data.root, ".gitignore"), "tmp/\n");
+  git("add", ".");
+  git("-c", "core.hooksPath=/dev/null", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+    "commit", "--quiet", "--no-gpg-sign", "-m", "fixture source");
+  const sourceSHA = git("rev-parse", "HEAD");
+  async function runReport(root, name, manifestFile = manifestPath) {
+    const output = path.join(data.root, "tmp", name + ".json");
+    assert.equal(await main(["--manifest", manifestFile, "--root", root, "--task", "report-smoke", "--output", output]), 0);
+    return JSON.parse(await fs.readFile(output, "utf8"));
+  }
+  const clean = await runReport(data.root, "clean");
+  assert.equal(clean.sourceSHA, sourceSHA);
+  assert.equal(clean.sourceClean, true);
+
+  const mutationManifest = path.join(data.root, "tmp", "mutation-manifest.json");
+  manifest.tasks[0].command = [process.execPath, "-e", "require('node:fs').appendFileSync(process.argv[1], 'changed')", data.eventsPath];
+  await fs.writeFile(mutationManifest, JSON.stringify(manifest));
+  const changed = await runReport(data.root, "changed", mutationManifest);
+  assert.equal(changed.sourceSHA, sourceSHA);
+  assert.equal(changed.sourceClean, false);
+
+  const dirty = await runReport(data.root, "dirty");
+  assert.equal(dirty.sourceSHA, sourceSHA);
+  assert.equal(dirty.sourceClean, false);
+
+  const nested = path.join(data.root, "tmp", "archive");
+  await fs.mkdir(nested);
+  const archive = await runReport(nested, "archive");
+  assert.equal(archive.sourceSHA, null);
+  assert.equal(archive.sourceClean, null);
 });
 
 test("refuses an oversized diagnostic report without leaving a partial artifact", async () => {
@@ -661,6 +697,61 @@ test("refuses an oversized diagnostic report without leaving a partial artifact"
   const reportPath = path.join(data.root, "oversized.json");
   await assert.rejects(writeRunReport({ diagnostics: "x".repeat(2 * 1024 * 1024) }, reportPath), /exceeds the 2097152-byte limit/);
   await assert.rejects(fs.stat(reportPath), { code: "ENOENT" });
+});
+
+test("TEST-049 fast Go suites share one build and can run independently", async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  const data = await fixture();
+  const suites = ["go-parity", "go-api", "go-observability"];
+  const fast = selectTasks(manifest, "fast");
+  for (const id of [...suites, "go-unit"]) {
+    assert.deepEqual(selectTasks(manifest, id).map((entry) => entry.id), ["go-build", id], `focused ${id}`);
+  }
+  const tasks = [...suites, "go-unit", "go-build"].map((id) => {
+    const selected = fast.find((entry) => entry.id === id);
+    assert.ok(selected, `fast gate must execute ${id}`);
+    return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
+  });
+  const result = await runFixture(data, tasks);
+  assert.ok(result.accepted, JSON.stringify(result.firstFailure));
+  const records = await events(data);
+  assert.ok(interval(records, "go-build").end < interval(records, "go-unit").start, "go-build");
+  for (const id of suites) {
+    assert.ok(interval(records, "go-unit").end < interval(records, id).start, id);
+  }
+});
+
+test("TEST-049 fast Go suites reject invalid scheduling edges", async () => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  const task = manifest.tasks.find((entry) => entry.id === "go-unit");
+  task.runAfter = "go-api";
+  assert.throws(() => validateManifest(manifest), /runAfter.*array/);
+  task.runAfter = ["unknown-suite"];
+  assert.throws(() => validateManifest(manifest), /unknown-suite/);
+  task.runAfter = ["go-api"];
+  assert.throws(() => validateManifest(manifest), /cycle/);
+});
+
+test("TEST-049 fast runner contracts follow the selected frontend builds", async (t) => {
+  const manifest = JSON.parse(await fs.readFile(path.join(TEST_ROOT, "test/test-tiers.json"), "utf8"));
+  const fast = selectTasks(manifest, "fast");
+  const contracts = fast.find((entry) => entry.id === "runner-contracts");
+  const focused = selectTasks(manifest, contracts.id);
+  for (const buildID of ["frontend-ui-package", "frontend-deterministic"]) {
+    await t.test(buildID, async () => {
+      assert.ok(!focused.some((entry) => entry.id === buildID));
+      const data = await fixture();
+      const tasks = [contracts.id, "go-unit", "go-build", buildID].map((id) => {
+        const selected = fast.find((entry) => entry.id === id);
+        return task(data, id, "cpu", "ok", 20, { dependsOn: selected.dependsOn, runAfter: selected.runAfter });
+      });
+      // After go-unit releases the slot, only the selected build can hold back the first-listed contracts.
+      const result = await runFixture(data, tasks, { candidateSlots: 1 });
+      assert.ok(result.accepted, JSON.stringify(result.firstFailure));
+      const records = await events(data);
+      assert.ok(interval(records, buildID).end < interval(records, contracts.id).start, buildID);
+    });
+  }
 });
 
 test("browser-free frontend tasks use process-owned HTTP ports", async () => {

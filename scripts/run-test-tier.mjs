@@ -54,7 +54,7 @@ export function validateManifest(manifest) {
     if (definition.exclusive !== undefined && typeof definition.exclusive !== "boolean") throw new Error(`resource ${name} has invalid exclusive flag`);
   }
   if (!Array.isArray(manifest.tasks) || manifest.tasks.length === 0) throw new Error("manifest tasks are required");
-  validateTaskGraph(manifest.tasks, manifest.resourceClasses);
+  validateTaskGraph(manifest.tasks, manifest.resourceClasses, { fullManifest: true });
   const seenTestIDs = new Map();
   for (const task of manifest.tasks) {
     if (!Array.isArray(task.testIds) || task.testIds.length === 0) throw new Error(`task ${task.id} has no testIds`);
@@ -90,7 +90,7 @@ export function validateManifest(manifest) {
   return manifest;
 }
 
-function validateTaskGraph(tasks, resourceClasses) {
+function validateTaskGraph(tasks, resourceClasses, { fullManifest = false } = {}) {
   const byID = new Map();
   for (const task of tasks) {
     if (!task.id || byID.has(task.id)) throw new Error(`task ID is missing or duplicated: ${task.id ?? ""}`);
@@ -101,13 +101,15 @@ function validateTaskGraph(tasks, resourceClasses) {
     if (!task.cleanupOwner) throw new Error(`task ${task.id} has no cleanupOwner`);
     if (!task.network) throw new Error(`task ${task.id} has no network policy`);
     if (!Array.isArray(task.dependsOn)) throw new Error(`task ${task.id} dependsOn must be an array`);
+    if (task.runAfter !== undefined && !Array.isArray(task.runAfter)) throw new Error(`task ${task.id} runAfter must be an array`);
     if (task.container?.hostResourceIdentity && (!task.container.dockerSocket || !task.container.mountAtHostPath)) {
       throw new Error(`task ${task.id} hostResourceIdentity requires Docker access and the host checkout mount`);
     }
     byID.set(task.id, task);
   }
   for (const task of tasks) {
-    for (const dependency of task.dependsOn) if (!byID.has(dependency)) throw new Error(`task ${task.id} depends on unknown task ${dependency}`);
+    const required = fullManifest ? [...task.dependsOn, ...(task.runAfter ?? [])] : task.dependsOn;
+    for (const dependency of required) if (!byID.has(dependency)) throw new Error(`task ${task.id} depends on unknown task ${dependency}`);
   }
   const visiting = new Set();
   const visited = new Set();
@@ -116,6 +118,7 @@ function validateTaskGraph(tasks, resourceClasses) {
     if (visited.has(task.id)) return;
     visiting.add(task.id);
     for (const dependency of task.dependsOn) visit(byID.get(dependency));
+    for (const id of task.runAfter ?? []) if (byID.has(id)) visit(byID.get(id));
     visiting.delete(task.id);
     visited.add(task.id);
   };
@@ -1459,6 +1462,7 @@ export async function runTasks(tasks, options) {
           continue;
         }
         if ((task.dependsOn ?? []).some((id) => !results.has(id))) continue;
+        if (task.runAfter?.some((id) => byID.has(id) && !results.has(id))) continue;
         if (controller.signal.aborted || firstFailure || !resourceAvailable(task, resourceClasses, state, options.candidateSlots)) continue;
         pending.delete(task.id);
         acquire(task, state);
@@ -1626,12 +1630,23 @@ function usage() {
   return "Usage: node scripts/run-test-tier.mjs --task fast|browser|release|live [--allow-browser] [--manifest PATH] [--root PATH] [--output PATH] [--seed N] [--candidate-slots N]";
 }
 
+function reportCheckout(root) {
+  const options = { cwd: root, encoding: "utf8" };
+  // An empty prefix identifies the worktree root. A nested extracted archive may have an enclosing repository.
+  const revision = spawnSync("git", ["rev-parse", "--show-prefix", "HEAD"], options);
+  const sourceSHA = revision.status === 0 && /^\n([a-f0-9]{40}|[a-f0-9]{64})\n$/.exec(revision.stdout)?.[1];
+  if (!sourceSHA) return { sourceSHA: null, sourceClean: null };
+  const status = spawnSync("git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], options);
+  return { sourceSHA, sourceClean: status.status === 0 && status.stdout === "" };
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const args = parseArgs(argv);
   if (args.help) {
     console.log(usage());
     return 0;
   }
+  const checkout = reportCheckout(args.root);
   const manifest = await loadManifest(args.manifest);
   manifest.__manifestSHA256 = await sha256File(args.manifest);
   const cancellation = watchProcessSignals();
@@ -1640,7 +1655,11 @@ export async function main(argv = process.argv.slice(2)) {
     delete process.env.PRIVATE_MODULE_TOKEN;
     const result = await runSelection({ ...args, manifest, credentials, signal: cancellation.signal });
     const reportPath = args.output ?? path.join(args.root, "tmp", "test-feedback", `runner-${Date.now()}-${process.pid}-${randomBytes(8).toString("hex")}.json`);
-    const output = { ...result, generatedAt: new Date().toISOString(), reportPath };
+    if (checkout.sourceClean) {
+      const finished = reportCheckout(args.root);
+      checkout.sourceClean = finished.sourceClean === true && finished.sourceSHA === checkout.sourceSHA;
+    }
+    const output = { ...result, ...checkout, generatedAt: new Date().toISOString(), reportPath };
     await writeRunReport(output, reportPath);
     console.log(JSON.stringify({ accepted: output.accepted, selector: output.selector, taskCount: output.results.length, failure: output.firstFailure, cleanupErrors: output.cleanupErrors, cleanupWarnings: output.cleanupWarnings, output: reportPath }));
     return output.accepted ? 0 : 1;

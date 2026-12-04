@@ -394,6 +394,11 @@ func validateValueNode(node map[string]any, value any, path string) error {
 	return nil
 }
 
+// IsInteger reports whether value is a JSON integer without rounding.
+func IsInteger(value any) bool {
+	return isNumber(value, true)
+}
+
 func isNumber(value any, integer bool) bool {
 	number, ok := numericValue(value)
 	return ok && (!integer || number.exponent.Sign() >= 0)

@@ -26,12 +26,17 @@ type SearchResult struct {
 }
 
 const (
-	MaxSearchSources    = 50
-	MaxSearchCalls      = 32
-	MaxSearchSourceRefs = 200
-	MaxSearchTextBytes  = 4096
-	MaxSearchCitations  = MaxSearchSourceRefs
-	MaxSearchWarnings   = 12
+	SearchModeNative      = "native"
+	SearchModeJina        = "jina"
+	SearchCostUnavailable = "unavailable"
+
+	MaxSearchSources              = 50
+	MaxSearchCalls                = 32
+	MaxSearchSourceRefs           = 200
+	MaxSearchTextBytes            = 4096
+	MaxSearchCitations            = MaxSearchSourceRefs
+	MaxSearchWarnings             = 12
+	MaxSearchEntryPointCodePoints = 32768
 )
 
 const (
@@ -49,6 +54,18 @@ const (
 	SearchWarningEntryPointTruncated     = "entry_point_truncated"
 )
 
+// NewSearchResult constructs a canonical SearchResult with non-nil Sources and
+// unavailable search cost status so empty results pass admission.
+func NewSearchResult(mode string, sources ...SearchSource) *SearchResult {
+	owned := make([]SearchSource, len(sources))
+	copy(owned, sources)
+	return &SearchResult{
+		Mode:       mode,
+		Sources:    owned,
+		CostStatus: SearchCostUnavailable,
+	}
+}
+
 type SearchCall struct {
 	ID      string         `json:"id,omitempty"`
 	Status  string         `json:"status"`
@@ -65,8 +82,8 @@ type SearchAction struct {
 
 var searchToken = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
-// ValidSearchCall defines which upstream call metadata can be retained.
-func ValidSearchCall(call SearchCall) bool {
+// IsValidSearchCall defines which upstream call metadata can be retained.
+func IsValidSearchCall(call SearchCall) bool {
 	if !searchToken.MatchString(call.Status) {
 		return false
 	}
@@ -74,7 +91,15 @@ func ValidSearchCall(call SearchCall) bool {
 		return true
 	}
 	a := call.Action
-	return searchToken.MatchString(a.Type) && len(a.Query) <= MaxSearchTextBytes && len(a.Pattern) <= MaxSearchTextBytes && (a.URL == "" || ValidSearchURL(a.URL))
+	return searchToken.MatchString(a.Type) &&
+		len(a.Query) <= MaxSearchTextBytes &&
+		len(a.Pattern) <= MaxSearchTextBytes &&
+		(a.URL == "" || IsValidSearchURL(a.URL))
+}
+
+// ValidSearchCall preserves source compatibility for callers using the legacy predicate name.
+func ValidSearchCall(call SearchCall) bool {
+	return IsValidSearchCall(call)
 }
 
 type SearchCitation struct {
@@ -91,14 +116,17 @@ type SearchSource struct {
 	Title string `json:"title"`
 }
 
-const maxSearchEntryPointCodePoints = 32768
-
-// ValidSearchURL is the shared URL policy for normalized and persisted search
+// IsValidSearchURL is the shared URL policy for normalized and persisted search
 // evidence. It deliberately validates only the contract's transport facts;
 // source uniqueness and citation membership are producer concerns.
-func ValidSearchURL(raw string) bool {
+func IsValidSearchURL(raw string) bool {
 	parsed, err := url.Parse(raw)
 	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Hostname() != "" && parsed.User == nil
+}
+
+// ValidSearchURL preserves source compatibility for callers using the legacy predicate name.
+func ValidSearchURL(raw string) bool {
+	return IsValidSearchURL(raw)
 }
 
 // ValidateSearchResult validates the canonical search projection used by both
@@ -107,10 +135,10 @@ func ValidateSearchResult(result *SearchResult) error {
 	if result == nil {
 		return nil
 	}
-	if result.Mode != "native" && result.Mode != "jina" {
+	if result.Mode != SearchModeNative && result.Mode != SearchModeJina {
 		return errors.New("runtime: search mode is invalid")
 	}
-	if result.CostStatus != "unavailable" {
+	if result.CostStatus != SearchCostUnavailable {
 		return errors.New("runtime: search cost status is invalid")
 	}
 	if err := validateSearchWarnings(result.Warnings, result.Incomplete); err != nil {
@@ -134,8 +162,8 @@ func ValidateSearchResult(result *SearchResult) error {
 	if err := validateSearchCitations(result.Citations); err != nil {
 		return err
 	}
-	if utf8.RuneCountInString(result.EntryPointHTML) > maxSearchEntryPointCodePoints {
-		return fmt.Errorf("runtime: search entry point exceeds %d code points", maxSearchEntryPointCodePoints)
+	if utf8.RuneCountInString(result.EntryPointHTML) > MaxSearchEntryPointCodePoints {
+		return fmt.Errorf("runtime: search entry point exceeds %d code points", MaxSearchEntryPointCodePoints)
 	}
 	return nil
 }
@@ -160,7 +188,7 @@ func validateSearchSources(entries []SearchSource) (map[string]bool, error) {
 	}
 	sources := make(map[string]bool, len(entries))
 	for _, source := range entries {
-		if !ValidSearchURL(source.URL) {
+		if !IsValidSearchURL(source.URL) {
 			return nil, errors.New("runtime: search source URL is invalid")
 		}
 		sources[source.URL] = true
@@ -174,7 +202,7 @@ func validateSearchCalls(calls []SearchCall, sources map[string]bool) error {
 	}
 	refs := 0
 	for _, call := range calls {
-		if !ValidSearchCall(call) {
+		if !IsValidSearchCall(call) {
 			return errors.New("runtime: search call is invalid")
 		}
 		refs += len(call.Sources)
@@ -192,7 +220,7 @@ func validateSearchCalls(calls []SearchCall, sources map[string]bool) error {
 
 func validateSearchCitations(citations []SearchCitation) error {
 	for _, citation := range citations {
-		if !ValidSearchURL(citation.URL) || citation.StartIndex < 0 || citation.EndIndex <= citation.StartIndex {
+		if !IsValidSearchURL(citation.URL) || citation.StartIndex < 0 || citation.EndIndex <= citation.StartIndex {
 			return errors.New("runtime: search citation is invalid")
 		}
 	}

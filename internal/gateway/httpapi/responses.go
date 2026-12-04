@@ -255,18 +255,15 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 		}
 	}
 	if items, ok := response["output"].([]any); ok {
-		items = slices.Clone(items)
-		response["output"] = items
-		if err := completeNativeItems(items, result, includeSources, content); err != nil {
+		items, err = completeNativeItems(slices.Clone(items), result, includeSources, content)
+		if err != nil {
 			return nil, err
 		}
+		response["output"] = items
 	} else {
 		output := searchCallItems(result, includeSources)
 		if content != "" || len(calls) == 0 {
-			output = append(output, map[string]any{
-				"id": "msg_" + projectionCallID(result), "type": "message", "status": "completed", "role": "assistant",
-				"content": []any{map[string]any{"type": "output_text", "text": content, "annotations": annotations(result, content, responsesCitation)}},
-			})
+			output = append(output, responseMessage(result, content))
 		}
 		for index, call := range calls {
 			output = append(output, map[string]any{
@@ -276,6 +273,7 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 		}
 		response["output"] = output
 	}
+	delete(response, "harden")
 	if diagnostics {
 		extension := hardenExtension(result)
 		if err := validateHardenSize(extension); err != nil {
@@ -286,8 +284,15 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 	return response, nil
 }
 
-// Materialize parsed-only answers once while retaining original text fragments and aliases.
-func materializeNativeText(items []any, text string) {
+func responseMessage(result hardenllm.Result, text string) map[string]any {
+	return map[string]any{
+		"id": "msg_" + projectionCallID(result), "type": "message", "status": "completed", "role": "assistant",
+		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": annotations(result, text, responsesCitation)}},
+	}
+}
+
+// Materialize parsed-only answers once and return the display text used for citation checks.
+func materializeNativeText(items []any, text, aggregate string) string {
 	var firstParsed map[string]any
 	hasText := false
 	for _, raw := range items {
@@ -315,11 +320,15 @@ func materializeNativeText(items []any, text string) {
 		}
 	}
 	if !hasText && firstParsed != nil {
+		if aggregate != "" {
+			text = aggregate
+		}
 		firstParsed["text"] = text
 	}
+	return text
 }
 
-func completeNativeItems(items []any, result hardenllm.Result, includeSources bool, text string) error {
+func completeNativeItems(items []any, result hardenllm.Result, includeSources bool, text string) ([]any, error) {
 	// Only known message contents and function-call fields are changed below.
 	for i, raw := range items {
 		item, _ := raw.(map[string]any)
@@ -340,19 +349,22 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 			items[i] = maps.Clone(item)
 		}
 	}
-	materializeNativeText(items, text)
+	aggregate, _ := result.NativeResponse["output_text"].(string)
+	text = materializeNativeText(items, text, aggregate)
 	projected := false
+	hasAnswerItem := false
 	callIndex := 0
 	for i, raw := range items {
 		item, ok := raw.(map[string]any)
 		if !ok {
-			return errors.New("invalid native output item")
+			return nil, errors.New("invalid native output item")
 		}
 		if _, ok := item["content"].([]any); ok {
 			fillField(item, "type", "message")
 		}
 		switch item["type"] {
 		case "message":
+			hasAnswerItem = true
 			fillField(item, "id", outputItemID("", "msg", projectionCallID(result), i))
 			fillField(item, "status", "completed")
 			fillField(item, "role", "assistant")
@@ -360,7 +372,7 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 			for _, rawPart := range parts {
 				part, ok := rawPart.(map[string]any)
 				if !ok {
-					return errors.New("invalid native message part")
+					return nil, errors.New("invalid native message part")
 				}
 				if _, ok := part["text"].(string); ok {
 					fillField(part, "type", "output_text")
@@ -377,17 +389,23 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 				}
 			}
 		case "function_call":
+			hasAnswerItem = true
 			fillField(item, "id", outputItemID("", "fc", projectionCallID(result), i))
 			fillField(item, "status", "completed")
 		case "web_search_call":
 			if result.Search == nil || callIndex >= len(result.Search.Calls) {
-				return errors.New("missing search call evidence")
+				return nil, errors.New("missing search call evidence")
 			}
 			items[i] = searchCallItem(item, result, callIndex, includeSources)
 			callIndex++
 		}
 	}
-	return nil
+	// Admission already verified the aggregate. Give streaming clients a
+	// message to consume when no delivered item carries the accepted answer.
+	if !hasAnswerItem && aggregate != "" {
+		items = append(items, responseMessage(result, aggregate))
+	}
+	return items, nil
 }
 
 func outputContent(result hardenllm.Result) (string, []hardenllm.AssistantToolCall, error) {

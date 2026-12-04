@@ -54,6 +54,11 @@ func normalizeDecodedResponse(prepared preparedRequest, response map[string]any,
 	if refusal {
 		return partial, &retry.ProviderError{Err: errors.New("provider refusal or content filter"), Code: "PROVIDER_REFUSAL", Category: retry.CategoryRefusal}
 	}
+	if prepared.nativeResponse && prepared.protocol == "openai.responses" {
+		if err := runtime.ValidateResponsesAdmissionItems(response, prepared.searchMode == "native"); err != nil {
+			return partial, err
+		}
+	}
 	if empty {
 		if prepared.searchMode == "native" && prepared.protocol == "openai.responses" {
 			partial.Search = normalizeSearch(prepared, response, "")

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prls-co/harden-llm/internal/accounting"
 	"github.com/prls-co/harden-llm/internal/cachekey"
 	"github.com/prls-co/harden-llm/internal/retry"
 )
@@ -23,7 +22,7 @@ func TestProgressSnapshotContracts(t *testing.T) {
 			scriptedAttempt{result: progressResult("done", stream, 7)},
 		)
 		call := Call{
-			CallType: "text", ModelID: "primary-model", ReasoningEffort: "medium",
+			CallType: CallTypeText, ModelID: "primary-model", ReasoningEffort: "medium",
 			Context: ObservabilityContext{RunID: "simple-run"},
 			Origin:  Origin{Client: "workspace", OperationID: "simple-operation"},
 		}
@@ -45,10 +44,10 @@ func TestProgressSnapshotContracts(t *testing.T) {
 
 		snapshots := readProgress()
 		assertProgressEvents(t, snapshots, "simple-run", "simple-call", "simple-trace", []progressEventExpectation{
-			{eventType: "run.started", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", remaining: 3},
-			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, remaining: 3},
-			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, used: 1, remaining: 2},
-			{eventType: "run.terminal", stage: stageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, used: 1, remaining: 2, terminal: true},
+			{eventType: ProgressRunStarted, stage: StageOriginalGenerate, profileID: connection.ID, reasoning: "medium", remaining: 3},
+			{eventType: ProgressRunProgress, stage: StageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, remaining: 3},
+			{eventType: ProgressRunProgress, stage: StageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, used: 1, remaining: 2},
+			{eventType: ProgressRunTerminal, stage: StageOriginalGenerate, profileID: connection.ID, reasoning: "medium", attempt: 1, used: 1, remaining: 2, terminal: true},
 		})
 		assertProgressCounters(t, snapshots, []progressCounters{
 			{},
@@ -108,14 +107,14 @@ func TestProgressSnapshotContracts(t *testing.T) {
 
 		snapshots := readProgress()
 		assertProgressEvents(t, snapshots, "explicit-run", "explicit-call", "explicit-trace", []progressEventExpectation{
-			{eventType: "run.started", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
-			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
-			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", attempt: 1, remaining: 2},
-			{eventType: "run.progress", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", attempt: 1, used: 1, remaining: 1},
-			{eventType: "run.progress", stage: stageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 1, used: 1, remaining: 1},
-			{eventType: "run.progress", stage: stageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 1, remaining: 1},
-			{eventType: "run.progress", stage: stageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 2},
-			{eventType: "run.terminal", stage: stageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 2, terminal: true},
+			{eventType: ProgressRunStarted, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
+			{eventType: ProgressRunProgress, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
+			{eventType: ProgressRunProgress, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", attempt: 1, remaining: 2},
+			{eventType: ProgressRunProgress, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", attempt: 1, used: 1, remaining: 1},
+			{eventType: ProgressRunProgress, stage: StageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 1, used: 1, remaining: 1},
+			{eventType: ProgressRunProgress, stage: StageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 1, remaining: 1},
+			{eventType: ProgressRunProgress, stage: StageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 2},
+			{eventType: ProgressRunTerminal, stage: StageOriginalRepairInitial, profileID: "original", reasoning: "low", attempt: 2, used: 2, terminal: true},
 		})
 		assertProgressCounters(t, snapshots, []progressCounters{
 			{}, {},
@@ -135,7 +134,7 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		}
 		if snapshots[3].Accounting == nil || snapshots[3].Accounting.Provider.Usage.InputTokens != 2 ||
 			snapshots[6].Accounting == nil || snapshots[6].Accounting.Provider.Usage.InputTokens != 5 ||
-			snapshots[7].StopReason != "succeeded" {
+			snapshots[7].StopReason != StopReasonSucceeded {
 			t.Fatalf("attempt or terminal accounting snapshots = %#v", snapshots[3:])
 		}
 		repair := &snapshots[6].Attempts[1]
@@ -156,10 +155,8 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		connection := progressConnection("primary")
 		simpleCtx, cancelSimple := context.WithCancel(context.Background())
 		cancelSimple()
-		var simpleSnapshots []ProgressSnapshot
-		simpleCall := Call{CallType: "text", Progress: func(snapshot ProgressSnapshot) {
-			simpleSnapshots = append(simpleSnapshots, snapshot)
-		}}
+		simpleCall := Call{CallType: CallTypeText}
+		readSimpleProgress := captureProgress(&simpleCall)
 		simpleExecutor := newScriptedExecutor(t, "v1")
 		simpleRecord, simpleErr := Execute(
 			simpleCtx, simpleExecutor, simpleCall, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, Invocation{
@@ -170,17 +167,14 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		if !errors.Is(simpleErr, context.Canceled) || simpleExecutor.prepares != 0 {
 			t.Fatalf("simple expired call record=%#v prepares=%d error=%v", simpleRecord, simpleExecutor.prepares, simpleErr)
 		}
-		if got := progressEventTypes(simpleSnapshots); !reflect.DeepEqual(got, []string{"run.started", "run.terminal"}) {
+		if got := progressEventTypes(readSimpleProgress()); !reflect.DeepEqual(got, []string{ProgressRunStarted, ProgressRunTerminal}) {
 			t.Fatalf("simple expired events=%v", got)
 		}
 
 		explicitCtx, cancelExplicit := context.WithCancel(context.Background())
 		cancelExplicit()
-		var explicitSnapshots []ProgressSnapshot
 		explicitCall := progressStructuredCall("explicit-expired")
-		explicitCall.Progress = func(snapshot ProgressSnapshot) {
-			explicitSnapshots = append(explicitSnapshots, snapshot)
-		}
+		readExplicitProgress := captureProgress(&explicitCall)
 		explicitExecutor := newScriptedExecutor(t, "v1")
 		explicitConnection := progressConnection("original")
 		explicitRecord, explicitErr := Execute(
@@ -189,22 +183,18 @@ func TestProgressSnapshotContracts(t *testing.T) {
 				Cache:   CacheOptions{Mode: cachekey.ModeOff, Version: "v1"},
 				CallID:  "explicit-expired", TraceID: "trace",
 			})
+		explicitSnapshots := readExplicitProgress()
 		if !errors.Is(explicitErr, context.Canceled) || explicitExecutor.prepares != 0 || len(explicitSnapshots) != 0 {
 			t.Fatalf("explicit expired call record=%#v prepares=%d snapshots=%#v error=%v", explicitRecord, explicitExecutor.prepares, explicitSnapshots, explicitErr)
 		}
-
 	})
 
 	t.Run("terminal failure carries finalized stop reason", func(t *testing.T) {
 		connection := progressConnection("primary")
 		failure := errors.New("synthetic terminal failure")
-		executor := newScriptedExecutor(t, "v1",
-			scriptedAttempt{err: failure},
-		)
-		var snapshots []ProgressSnapshot
-		call := Call{CallType: "text", Progress: func(snapshot ProgressSnapshot) {
-			snapshots = append(snapshots, snapshot)
-		}}
+		executor := newScriptedExecutor(t, "v1", scriptedAttempt{err: failure})
+		call := Call{CallType: CallTypeText}
+		readProgress := captureProgress(&call)
 		record, err := Execute(
 			context.Background(), executor, call, retry.Config{Policy: retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}}}, Invocation{
 				Binding: ResolvedConnection{Connection: connection, Credential: progressCredential},
@@ -214,11 +204,12 @@ func TestProgressSnapshotContracts(t *testing.T) {
 		if !errors.Is(err, failure) || record.StopReason == "" {
 			t.Fatalf("record=%#v error=%v", record, err)
 		}
+		snapshots := readProgress()
 		if len(snapshots) == 0 {
 			t.Fatal("terminal failure emitted no progress snapshots")
 		}
 		last := snapshots[len(snapshots)-1]
-		if last.Type != "run.terminal" || !last.Terminal || last.StopReason != record.StopReason || last.AttemptsUsed != 1 {
+		if last.Type != ProgressRunTerminal || !last.Terminal || last.StopReason != record.StopReason || last.AttemptsUsed != 1 {
 			t.Fatalf("terminal snapshot=%#v, record stop reason=%q", last, record.StopReason)
 		}
 	})
@@ -235,14 +226,14 @@ func TestProgressSnapshotContracts(t *testing.T) {
 			{
 				name: "simple execution", connection: progressConnection("primary"),
 				call: Call{
-					CallType: "text", ModelID: "fixture-model", Context: ObservabilityContext{RunID: "simple-cache"},
+					CallType: CallTypeText, ModelID: "fixture-model", Context: ObservabilityContext{RunID: "simple-cache"},
 					Messages: []Message{{Role: "user", Content: json.RawMessage(`"cache fixture"`)}},
 				},
 				policy: retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}, Backoff: retry.Backoff{}},
 				output: "cached",
 				events: []progressEventExpectation{
-					{eventType: "run.started", stage: stageOriginalGenerate, profileID: "primary", remaining: 2},
-					{eventType: "run.terminal", stage: stageOriginalGenerate, profileID: "primary", remaining: 2, terminal: true},
+					{eventType: ProgressRunStarted, stage: StageOriginalGenerate, profileID: "primary", remaining: 2},
+					{eventType: ProgressRunTerminal, stage: StageOriginalGenerate, profileID: "primary", remaining: 2, terminal: true},
 				},
 			},
 			{
@@ -250,8 +241,8 @@ func TestProgressSnapshotContracts(t *testing.T) {
 				call: progressStructuredCall("explicit-cache"), policy: progressExplicitPolicy(),
 				output: map[string]any{"answer": true},
 				events: []progressEventExpectation{
-					{eventType: "run.started", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
-					{eventType: "run.terminal", stage: stageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2, terminal: true},
+					{eventType: ProgressRunStarted, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2},
+					{eventType: ProgressRunTerminal, stage: StageOriginalGenerate, profileID: "original", reasoning: "high", remaining: 2, terminal: true},
 				},
 			},
 		} {
@@ -261,9 +252,7 @@ func TestProgressSnapshotContracts(t *testing.T) {
 				call := tc.call
 				config := retry.Config{Policy: tc.policy}
 				freshExecutor := newScriptedExecutor(t, "v1",
-					scriptedAttempt{
-						result: progressResult(tc.output, StreamDiagnostics{}, 1),
-					},
+					scriptedAttempt{result: progressResult(tc.output, StreamDiagnostics{}, 1)},
 				)
 				_, err := Execute(
 					ctx, freshExecutor, call, config, Invocation{
@@ -275,9 +264,8 @@ func TestProgressSnapshotContracts(t *testing.T) {
 					t.Fatal(err)
 				}
 
-				cache.found = true
-				var snapshots []ProgressSnapshot
-				call.Progress = func(snapshot ProgressSnapshot) { snapshots = append(snapshots, snapshot) }
+				cache.enableReplay()
+				readProgress := captureProgress(&call)
 				cacheExecutor := newScriptedExecutor(t, "v1")
 				record, err := Execute(
 					ctx, cacheExecutor, call, config, Invocation{
@@ -288,7 +276,7 @@ func TestProgressSnapshotContracts(t *testing.T) {
 				if err != nil || !record.Cache.Served || len(record.Attempts) != 0 || cacheExecutor.executes != 0 {
 					t.Fatalf("cache record=%#v executes=%d error=%v", record, cacheExecutor.executes, err)
 				}
-				assertProgressEvents(t, snapshots, tc.call.Context.RunID, "cached-call", "trace", tc.events)
+				assertProgressEvents(t, readProgress(), tc.call.Context.RunID, "cached-call", "trace", tc.events)
 			})
 		}
 	})
@@ -312,23 +300,6 @@ type progressCounters struct {
 	codePoints int64
 }
 
-func progressConnection(id string) Connection {
-	return Connection{
-		ID: id, Provider: "fixture", APIInferenceType: "responses", BaseURL: "https://fixture.example",
-	}
-}
-
-var progressCredential = Credential{APIKey: "synthetic-progress-key"}
-
-func progressResult(output any, stream StreamDiagnostics, inputTokens int64) ProviderResult {
-	return ProviderResult{
-		ProviderDispatched: true,
-		Output:             output,
-		Stream:             stream,
-		Accounting:         fixtureLedger(inputTokens, 1, accounting.UnavailableCost()),
-	}
-}
-
 func progressExplicitPolicy() retry.Policy {
 	return retry.Policy{
 		MaxAttempts: 2,
@@ -342,7 +313,7 @@ func progressExplicitPolicy() retry.Policy {
 
 func progressStructuredCall(runID string) Call {
 	return Call{
-		CallType: "structured", ModelID: "original-model", Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"boolean"}},"required":["answer"],"additionalProperties":false}`),
+		CallType: CallTypeStructured, ModelID: "original-model", Schema: json.RawMessage(`{"type":"object","properties":{"answer":{"type":"boolean"}},"required":["answer"],"additionalProperties":false}`),
 		ReasoningEffort: "high", Context: ObservabilityContext{RunID: runID},
 		Origin: Origin{Client: "workspace", OperationID: "progress-operation"},
 		ValidateStructured: func(value any) error {
@@ -363,7 +334,7 @@ func assertProgressEvents(t *testing.T, snapshots []ProgressSnapshot, runID, cal
 	for index, want := range expected {
 		got := snapshots[index]
 		if got.Sequence != uint64(index+1) || got.RunID != runID || got.CallID != callID || got.TraceID != traceID ||
-			got.Type != want.eventType || got.Stage != want.stage || got.Branch != "original" ||
+			got.Type != want.eventType || got.Stage != want.stage || got.Branch != BranchOriginal ||
 			got.ConnectionID != want.profileID || got.ReasoningEffort != want.reasoning || got.Attempt != want.attempt ||
 			got.AttemptsUsed != want.used || got.AttemptsRemaining != want.remaining || got.Terminal != want.terminal {
 			t.Errorf("progress snapshot %d = %#v, want %#v", index, got, want)

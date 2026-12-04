@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { aggregate } from "../benchmark-test-feedback.mjs";
 import { collectDockerResourceSample, hashImageIDs, parseResourceBytes, summarizeResourceSamples } from "../measure-test-resources.mjs";
 
 test("TEST-275 parses byte and decimal/binary CLI units exactly", () => {
@@ -278,4 +279,16 @@ test("TEST-275 preserves host headroom metrics", () => {
   assert.equal(report.samples[0].metrics.hostAvailableDisk.value, 10 * gib);
   assert.equal(report.samples[0].metrics.hostAvailableDisk.source, "docker_data_root_statfs");
   assert.equal(report.samples[0].metrics.hostAvailableMemory.source, "linux_proc_meminfo");
+});
+
+test("TEST-275 parallel benchmark wall time spans scheduled tasks", () => {
+  const first = { status: 0, wallTimeMs: 20, startedAtMs: 100, endedAtMs: 120 };
+  const second = { status: 0, wallTimeMs: 30, startedAtMs: 135, endedAtMs: 165 };
+  const options = { parallel: true };
+  assert.equal(aggregate([second, first], options).wallTimeMs.max, 65);
+  assert.equal(aggregate([first, { ...second, startedAtMs: 105, endedAtMs: 135 }], options).wallTimeMs.max, 35);
+  assert.equal(aggregate([first], options).wallTimeMs.max, 20);
+  const missing = aggregate([first, { ...second, startedAtMs: null }], options);
+  assert.equal(missing.wallTimeMs.max, null);
+  assert.equal(missing.accepted, false);
 });

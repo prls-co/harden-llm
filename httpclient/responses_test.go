@@ -15,8 +15,35 @@ import (
 )
 
 func TestResponsesClientContract(t *testing.T) {
+	t.Run("sparse assistant item", func(t *testing.T) {
+		var item ResponseOutputItem
+		err := json.Unmarshal([]byte(`{"role":"assistant","content":[{"text":"sparse"}]}`), &item)
+		if err != nil || len(item.Content) != 1 || item.Content[0].Text != "sparse" {
+			t.Fatalf("sparse content=%+v err=%v", item.Content, err)
+		}
+	})
 	input := ResponsesInput{Model: "test-model", Input: []ResponseMessage{{"system", "rules"}, {"user", "input"}, {"assistant", "invalid"}, {"user", "correct"}}, Text: ResponseText{Format: ResponseFormat{Type: "json_schema", Name: "entity", Schema: json.RawMessage(`{"type":"object","properties":{},"required":[],"additionalProperties":false}`), Strict: true}}, Harden: ResponseControls{Diagnostics: true}}
 	input.Reasoning = &ResponseReasoning{Summary: "auto"}
+	t.Run("only sparse answer with null aggregate", func(t *testing.T) {
+		client, calls := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"r","object":"response","created_at":1,"status":"completed","model":"test-model","parallel_tool_calls":false,"output_text":null,"output":[{"role":"assistant","content":[{"type":"extension","text":"opaque"},{"text":"{}"}]}]}`)
+		})
+		got, err := client.Responses(t.Context(), input)
+		if err != nil || got.OutputText != "{}" || calls.Load() != 1 {
+			t.Fatalf("answer=%q calls=%d err=%v", got.OutputText, calls.Load(), err)
+		}
+	})
+	t.Run("reuse across opaque variants", func(t *testing.T) {
+		part := ResponseOutputContent{Type: "output_text", Text: "prior", Annotations: []ResponseAnnotation{{Type: "url_citation"}}}
+		if err := json.Unmarshal([]byte(`{"type":"future_part","text":7}`), &part); err != nil || !reflect.DeepEqual(part, ResponseOutputContent{Type: "future_part"}) {
+			t.Fatalf("part=%+v err=%v", part, err)
+		}
+		annotation := ResponseAnnotation{Type: "url_citation", URL: "https://example.test/", Title: "prior", StartIndex: 1, EndIndex: 3}
+		if err := json.Unmarshal([]byte(`{"type":"future_annotation","title":7}`), &annotation); err != nil || annotation != (ResponseAnnotation{Type: "future_annotation"}) {
+			t.Fatalf("annotation=%+v err=%v", annotation, err)
+		}
+	})
 	client, calls := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/responses" || r.Header.Get("Accept") != "application/json" {
 			t.Errorf("unexpected HTTP request %s %s", r.Method, r.URL.Path)
@@ -37,14 +64,32 @@ func TestResponsesClientContract(t *testing.T) {
 			t.Errorf("request changed: %#v", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"id":"resp_x","object":"response","created_at":1,"status":"completed","model":"test-model","extra":true,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"summary"}]},{"type":"message","content":[{"type":"output_text","text":"{}"}]}],"output_text":null,"parallel_tool_calls":false,"harden":{}}`)
+		io.WriteString(w, `{"id":"resp_x","object":"response","created_at":1,"status":"completed","model":"test-model","extra":true,"Output":42,"output":[
+			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"summary","Type":42},{"TEXT":"extension","type":"extension_part"}]},
+			{"type":"reasoning","Summary":42,"ID":false},
+			{"type":"future_item","action":"extension","content":[{"text":7}]},
+			{"type":"message","content":[{"type":"future_part","text":7},{"type":"output_text","text":"{","Text":42,"annotations":[{"type":"future_annotation","title":17},{"type":"url_citation","url":"https://example.test/","URL":false}]}]},
+			{"role":"assistant","content":[{"text":"}"}]},
+			{"type":"web_search_call","action":{"type":"search","query":"q","Query":false,"sources":[{"type":"url","url":"https://example.test/","URL":false}]}}
+		],"output_text":null,"parallel_tool_calls":false,"harden":{}}`)
 	})
 	got, err := client.Responses(context.Background(), input)
 	if err != nil {
 		t.Fatalf("Responses: %v", err)
 	}
-	if len(got.Output) != 2 || len(got.Output[0].Summary) != 1 || got.Output[0].Summary[0].Text != "summary" || got.OutputText != "{}" || got.Model != "test-model" || len(got.Harden) == 0 || calls.Load() != 1 {
+	wantSummary := []ResponseSummaryPart{{Type: "summary_text", Text: "summary"}, {Type: "extension_part"}}
+	if len(got.Output) != 6 || !reflect.DeepEqual(got.Output[0].Summary, wantSummary) || got.OutputText != "{}" || got.Model != "test-model" || len(got.Harden) == 0 || calls.Load() != 1 {
 		t.Fatalf("result=%+v calls=%d", got, calls.Load())
+	}
+	if got.Output[1].ID != "" || got.Output[1].Summary != nil || got.Output[2].Content != nil || got.Output[2].Action != nil {
+		t.Fatalf("opaque extensions leaked into typed output: %+v", got.Output[1:3])
+	}
+	wantURL := "https://example.test/"
+	msg, sparse, action := got.Output[3], got.Output[4], got.Output[5].Action
+	if len(sparse.Content) != 1 || sparse.Content[0].Text != "}" || len(msg.Content) != 2 || msg.Content[0].Type != "future_part" ||
+		len(msg.Content[1].Annotations) != 2 || msg.Content[1].Annotations[0].Type != "future_annotation" || msg.Content[1].Annotations[1].URL != wantURL ||
+		action == nil || action.Query != "q" || len(action.Sources) != 1 || action.Sources[0].URL != wantURL {
+		t.Fatalf("typed message or search evidence lost: %+v %+v", msg, action)
 	}
 }
 

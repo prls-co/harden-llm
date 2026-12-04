@@ -51,9 +51,21 @@
         "accepted": true
       }
     ],
+    "hostedPRFast": {
+      "event": "pull_request",
+      "run": "https://github.com/prls-co/harden-llm/actions/runs/46581564943",
+      "job": "https://github.com/prls-co/harden-llm/actions/runs/46581564943/job/142417201739",
+      "checkoutRef": "refs/remotes/pull/191/merge",
+      "checkoutSha": "10a9185489686ce2f6480a640ece82d86d83eecc",
+      "conclusion": "success"
+    },
+    "localQualificationSource": "a49bb79da199ab6b442d1e79da96da197ccc3b82",
+    "sameSourceLocalAndHostedPRQualification": false,
     "cacheCompatibility": {
+      "candidateSource": "215f70484240d8227ffe21fcdd6eb724947575fa",
       "cases": 35,
       "deliveryObservations": 105,
+      "carryForwardReason": "Only test/test-tiers.json and plans/pr-191-remediation-phase-plan.md changed between 215f70484240d8227ffe21fcdd6eb724947575fa and c43f467a1210ea4ccb4312669a41aedd9b1bbe01; all Go application, cache codec and gateway inputs are identical.",
       "record": "https://github.com/prls-co/harden-llm/pull/191#issuecomment-7301403136"
     }
   },

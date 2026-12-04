@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/prls-co/harden-llm/internal/cachekey"
@@ -26,6 +27,13 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 	assistant := AssistantOutput{Content: "answer", ToolCalls: []AssistantToolCall{tool}}
 	structured := map[string]any{"id": json.Number("9007199254740993")}
 	const structuredText = ` {"id": 9007199254740993} `
+	aggregate := func(items ...any) map[string]any {
+		return map[string]any{"output_text": "answer", "output": items}
+	}
+	reasoning := map[string]any{"type": "reasoning"}
+	structuredSummary := func(summary any) map[string]any {
+		return map[string]any{"output_text": structuredText, "output": []any{map[string]any{"type": "reasoning", "summary": summary}}}
+	}
 	for _, tc := range []struct {
 		name       string
 		output     any
@@ -36,6 +44,55 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		protocol   string
 		reject     bool
 	}{
+		{name: "verified aggregate with reasoning", output: "answer", native: aggregate(reasoning)},
+		{name: "structured summary string", structured: true, output: structured, native: structuredSummary("bad"), reject: true},
+		{name: "reasoning ID incompatible with delivery", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "id": 7}), reject: true},
+		{name: "reasoning null ID", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "id": nil}), reject: true},
+		{name: "reasoning null role", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "role": nil}), reject: true},
+		{name: "metadata numeric call ID", output: "answer", native: aggregate(map[string]any{"type": "future_item", "call_id": 7}), reject: true},
+		{name: "metadata object name", output: "answer", native: aggregate(map[string]any{"type": "future_item", "name": map[string]any{}}), reject: true},
+		{name: "metadata null arguments", output: "answer", native: aggregate(map[string]any{"type": "future_item", "arguments": nil}), reject: true},
+		{name: "metadata wrong content shape", output: "answer", native: aggregate(map[string]any{"type": "future_item", "content": "bad"}), reject: true},
+		{name: "metadata malformed content member", output: "answer", native: aggregate(map[string]any{"type": "future_item", "content": []any{7}}), reject: true},
+		{name: "metadata nullable content", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "content": nil})},
+		{name: "reasoning nullable status", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "status": nil})},
+		{name: "reasoning status incompatible with delivery", output: "answer", native: aggregate(map[string]any{"type": "reasoning", "status": map[string]any{}}), reject: true},
+		{name: "structured summary nonobject", structured: true, output: structured, native: structuredSummary([]any{1}), reject: true},
+		{name: "structured summary invalid text", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": "summary_text", "text": 7}}), reject: true},
+		{name: "structured summary null type", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": nil}}), reject: true},
+		{name: "structured summary null text", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": "extension", "text": nil}}), reject: true},
+		{name: "structured summary optional fields", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"text": "why"}, map[string]any{"type": "summary_text"}, map[string]any{"vendor": "keep"}})},
+		{name: "structured summary extension", structured: true, output: structured, native: structuredSummary([]any{map[string]any{"type": "summary_text", "text": "why", "vendor": "keep"}})},
+		{name: "mixed message with malformed reasoning summary", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "reasoning", "summary": "bad"}, message("answer", "")}}, reject: true},
+		{name: "mixed message with nonstring summary text", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": 7}}}, message("answer", "")}}, reject: true},
+		{name: "mixed message with null summary text", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "reasoning", "summary": []any{map[string]any{"type": "extension", "text": nil}}}, message("answer", "")}}, reject: true},
+		{name: "mixed message with numeric reasoning ID", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "reasoning", "id": 7}, message("answer", "")}}, reject: true},
+		{name: "mixed message with malformed future item content", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "future_item", "content": "bad"}, message("answer", "")}}, reject: true},
+		{name: "mixed message with numeric future call ID", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "future_item", "call_id": 7}, message("answer", "")}}, reject: true},
+		{name: "mixed message with top-level refusal item", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "refusal"}, message("answer", "")}}, reject: true},
+		{name: "message with numeric ID", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "message", "id": 7, "content": []any{map[string]any{"type": "output_text", "text": "answer"}}}}}, reject: true},
+		{name: "message with null ID", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "message", "id": nil, "content": []any{map[string]any{"type": "output_text", "text": "answer"}}}}}, reject: true},
+		{name: "function call with numeric item ID", output: assistant, native: map[string]any{"output_text": "answer", "output": []any{message("answer", ""), map[string]any{"type": "function_call", "id": 7, "call_id": tool.ID, "name": tool.Function.Name, "arguments": tool.Function.Arguments}}}, reject: true},
+		{name: "top-level numeric response ID", output: "answer", native: map[string]any{"id": 123, "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level null response ID", output: "answer", native: map[string]any{"id": nil, "output_text": "answer"}, reject: true},
+		{name: "top-level wrong response object", output: "answer", native: map[string]any{"object": "chat.completion", "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level noninteger created_at", output: "answer", native: map[string]any{"created_at": "yesterday", "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level fractional created_at", output: "answer", native: map[string]any{"created_at": json.Number("12.5"), "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level numeric model", output: "answer", native: map[string]any{"model": 7, "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level null parallel_tool_calls", output: "answer", native: map[string]any{"parallel_tool_calls": nil, "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level nonobject usage", output: "answer", native: map[string]any{"usage": "bad", "output": []any{message("answer", "")}}, reject: true},
+		{name: "top-level integer created_at and nullable usage", output: "answer", native: map[string]any{"id": "resp_ok", "object": "response", "created_at": json.Number("123"), "model": "m", "parallel_tool_calls": false, "usage": nil, "output": []any{message("answer", "")}}},
+		{name: "aggregate contradicts Go output", output: "different", native: aggregate(reasoning), reject: true},
+		{name: "aggregate with empty array", output: "answer", native: aggregate([]any{}...), reject: true},
+		{name: "aggregate with empty message", output: "answer", native: aggregate(message("", "")), reject: true},
+		{name: "aggregate with untyped empty item", output: "answer", native: aggregate(map[string]any{}), reject: true},
+		{name: "aggregate with malformed item", output: "answer", native: aggregate(42), reject: true},
+		{name: "aggregate with refusal item", output: "answer", native: aggregate(map[string]any{"type": "refusal"}), reject: true},
+		{name: "aggregate with refused message", output: "answer", native: aggregate(map[string]any{"type": "message", "content": []any{map[string]any{"type": "refusal"}}}), reject: true},
+		{name: "aggregate with missing tool handoff", output: assistant, native: aggregate(reasoning), reject: true},
+		{name: "aggregate with unexpected tool handoff", output: "answer", native: aggregate(toolItem(tool.Function.Arguments)), reject: true},
+		{name: "aggregate with search call only", output: "answer", native: aggregate(map[string]any{"type": "web_search_call"}), reject: true},
+		{name: "aggregate with search missing final answer", output: "answer", native: aggregate(reasoning), search: nativeSearchFixture(), reject: true},
 		{name: "unknown native protocol", protocol: "other", output: "a", native: map[string]any{"output_text": "a"}, reject: true},
 		{name: "nonterminal native message", output: "a", native: map[string]any{"output": []any{map[string]any{"type": "message", "status": "in_progress", "content": []any{map[string]any{"text": "a"}}}}}, reject: true},
 		{name: "wrong role", protocol: "chat-completions", output: "a", native: map[string]any{"choices": []any{map[string]any{"message": map[string]any{"role": "user", "content": "a"}}}}, reject: true},
@@ -48,6 +105,7 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		{name: "incomplete details", output: "answer", native: map[string]any{"status": "completed", "incomplete_details": map[string]any{"reason": "max_output_tokens"}}, reject: true},
 		{name: "typed assistant missing calls in native message", output: assistant, native: map[string]any{"output": []any{message("answer", "")}}, reject: true},
 		{name: "content only typed assistant", output: AssistantOutput{Content: "answer"}, native: map[string]any{"output": []any{message("answer", "")}}},
+		{name: "pointer typed assistant retains its type", output: &AssistantOutput{Content: "answer"}, native: map[string]any{"output": []any{message("answer", "")}}},
 		{name: "parsed aliases conflict", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured, "json": false}}}}}, reject: true},
 		{name: "explicit null message discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": nil, "content": []any{map[string]any{"text": "answer"}}}}}, reject: true},
 		{name: "explicit null part discriminator", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": nil, "text": "answer"}}}}}, reject: true},
@@ -55,6 +113,17 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		{name: "parsed value contradicts explicitly empty display", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": "output_text", "text": "", "parsed": structured}}}}}, reject: true},
 		{name: "trailing refusal after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}, map[string]any{"type": "refusal"}}}}}, reject: true},
 		{name: "trailing malformed function after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}}}, map[string]any{"type": "function_call"}}}, reject: true},
+		{name: "null aggregate with assistant message", output: "answer", native: map[string]any{"output_text": nil, "output": []any{message("answer", "")}}},
+		{name: "null aggregate with tool call", output: AssistantOutput{ToolCalls: []AssistantToolCall{tool}}, native: map[string]any{"output_text": nil, "output": []any{toolItem(tool.Function.Arguments)}}},
+		{name: "null aggregate without items", output: "answer", native: map[string]any{"output_text": nil}, reject: true},
+		{name: "null aggregate with reasoning-only items", output: "answer", native: map[string]any{"output_text": nil, "output": []any{map[string]any{"type": "reasoning", "summary": []any{}}}}, reject: true},
+		{name: "non-string aggregate", output: "answer", native: map[string]any{"output_text": 7, "output": []any{message("answer", "")}}, reject: true},
+		{name: "null status on assistant message", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "message", "status": nil, "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "answer"}}}}}},
+		{name: "null status on function call", output: AssistantOutput{ToolCalls: []AssistantToolCall{tool}}, native: map[string]any{"output": []any{map[string]any{"type": "function_call", "status": nil, "id": tool.ItemID, "call_id": tool.ID, "name": tool.Function.Name, "arguments": tool.Function.Arguments}}}},
+		{name: "typeless null-content item alongside message", output: "answer", native: map[string]any{"output": []any{map[string]any{"role": "assistant", "content": nil}, message("answer", "")}}},
+		{name: "typeless content-bearing message item", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"text": "answer"}}}}}},
+		{name: "reserved harden field in retained responses envelope", output: "answer", native: map[string]any{"harden": "spoof", "output": []any{message("answer", "")}}, reject: true},
+		{name: "reserved harden field in retained chat envelope", output: "answer", protocol: ProtocolOpenAIChatCompletions, native: map[string]any{"harden": "spoof", "choices": []any{map[string]any{"message": map[string]any{"content": "answer"}}}}, reject: true},
 		{name: "sparse alias and extension", output: "answer", native: map[string]any{
 			"model": "upstream-model", "extension": map[string]any{"n": json.Number("9007199254740993")},
 		}},
@@ -81,10 +150,10 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := Call{CallType: "text", ModelID: "fixture"}
+			call := Call{CallType: CallTypeText, ModelID: "fixture"}
 			policy := retry.Policy{MaxAttempts: 1, RetryOn: []retry.Category{}}
 			if tc.structured {
-				call.CallType = "structured"
+				call.CallType = CallTypeStructured
 				call.ValidateStructured = func(any) error { return nil }
 			}
 			cache := &singleEntryCache{}
@@ -106,7 +175,7 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 					t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
 				}
 				cache.hash, cache.version, cache.found = fresh.Cache.OperationHash, fresh.Cache.Version, true
-				cache.record = CachedResult{ProviderResult: result, GenerationTarget: fresh.GenerationTarget, Producer: fresh.GenerationTarget, CompletedBy: "generation"}
+				cache.record = CachedResult{ProviderResult: result, GenerationTarget: fresh.GenerationTarget, Producer: fresh.GenerationTarget, CompletedBy: CompletedByGeneration}
 				got, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
 				if !errors.Is(err, ErrCacheIntegrity) || cache.writes != 0 || got.Output != nil || got.Cache.Served {
 					t.Fatalf("cached rejected result=%v err=%v", got.Output, err)
@@ -116,12 +185,30 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 			if err != nil || cache.writes != 1 || fresh.AssistantText != tc.text {
 				t.Fatalf("fresh=%#v writes=%d err=%v", fresh, cache.writes, err)
 			}
-			cache.found = true
+			if reflect.TypeOf(fresh.Output) != reflect.TypeOf(tc.output) {
+				t.Fatalf("fresh output type = %T, want %T", fresh.Output, tc.output)
+			}
+			cache.enableReplay()
 			replay, err := Execute(t.Context(), newScriptedExecutor(t, "v1"), call, config, invocation)
 			if err != nil || !replay.Cache.Served || replay.AssistantText != tc.text {
 				t.Fatalf("replay=%#v err=%v", replay, err)
 			}
 		})
+	}
+	if out := ExtractNativeOutput("responses", map[string]any{"output_text": "ok"}, false); out.Malformed || out.Text != "ok" {
+		t.Fatalf("shorthand responses protocol rejected by ExtractNativeOutput: %+v", out)
+	}
+	if out := ExtractNativeOutput("chat-completions", map[string]any{"choices": []any{map[string]any{"message": map[string]any{"content": "ok"}}}}, false); out.Malformed || out.Text != "ok" {
+		t.Fatalf("shorthand chat-completions protocol rejected by ExtractNativeOutput: %+v", out)
+	}
+	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"type": "web_search_call", "status": "completed"}, map[string]any{}}}, false); err == nil {
+		t.Fatal("ValidateResponsesAdmissionItems accepted a typeless non-content item alongside an unsolicited search call")
+	}
+	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"type": "web_search_call", "status": "completed"}, map[string]any{"role": "assistant", "content": []any{}}}}, false); err == nil {
+		t.Fatal("ValidateResponsesAdmissionItems accepted a typeless empty-content item alongside an unsolicited search call")
+	}
+	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"role": "assistant", "content": nil}, map[string]any{"type": "web_search_call", "status": "completed"}, message("answer", "final_answer")}}, true); err != nil {
+		t.Fatalf("ValidateResponsesAdmissionItems rejected typeless preliminary item in native search: %v", err)
 	}
 }
 
@@ -184,7 +271,7 @@ func TestNativeAdmissionOnRerunAndRepair(t *testing.T) {
 			if err != nil || fresh.NativeResponse == nil || cache.writes != 1 {
 				t.Fatalf("fresh native=%v, writes=%d, err=%v", fresh.NativeResponse, cache.writes, err)
 			}
-			cache.found = true
+			cache.enableReplay()
 			for _, readable := range []bool{true, false} {
 				model := nativeModel
 				if !readable {
@@ -192,10 +279,24 @@ func TestNativeAdmissionOnRerunAndRepair(t *testing.T) {
 				}
 				reader := branchRouteExecutor{newScriptedExecutor(t, "fixture", first), model}
 				hit, err := Execute(t.Context(), reader, call, config, invocation)
-				if reader.executes != 1 || cache.writes != 1 || (readable && (err != nil || !hit.Cache.Served || hit.NativeResponse == nil)) || (!readable && (!errors.Is(err, ErrCacheIntegrity) || hit.Cache.Served || hit.Output != nil)) {
-					t.Fatalf("readable=%v hit=%v error=%v", readable, hit.Cache, err)
-				}
+				assertRerunCacheReplay(t, readable, reader.executes, cache.writes, hit, err)
 			}
 		})
+	}
+}
+
+func assertRerunCacheReplay(t *testing.T, readable bool, dispatches, writes int, hit CallRecord, err error) {
+	t.Helper()
+	if dispatches != 1 || writes != 1 {
+		t.Fatalf("readable=%v dispatches=%d writes=%d, want 1/1", readable, dispatches, writes)
+	}
+	if readable {
+		if err != nil || !hit.Cache.Served || hit.NativeResponse == nil {
+			t.Fatalf("readable rerun hit failed: served=%v native=%v err=%v", hit.Cache.Served, hit.NativeResponse, err)
+		}
+		return
+	}
+	if !errors.Is(err, ErrCacheIntegrity) || hit.Cache.Served || hit.Output != nil {
+		t.Fatalf("ineligible rerun hit was not rejected: served=%v output=%v err=%v", hit.Cache.Served, hit.Output, err)
 	}
 }

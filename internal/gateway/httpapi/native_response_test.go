@@ -3,6 +3,7 @@ package httpapi
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-403
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,318 @@ import (
 	"github.com/prls-co/harden-llm/httpclient"
 	"github.com/prls-co/harden-llm/stateful"
 )
+
+func publicResponsesRequest(t *testing.T, body string) hardenllm.Request {
+	t.Helper()
+	var decoded responsesRequest
+	w := httptest.NewRecorder()
+	if !decodeGeneration(w, []byte(body), &decoded, true) {
+		t.Fatal(w.Body)
+	}
+	prepared, ok := prepareResponses(w, decoded)
+	if !ok {
+		t.Fatal(w.Body)
+	}
+	req := prepared.Request
+	req.ConnectionID, req.RecoveryPolicy, req.CacheMode = prepared.Connection, prepared.Recovery, prepared.Cache
+	return req
+}
+
+type replayResponse struct {
+	Text  string            `json:"output_text"`
+	Items []json.RawMessage `json:"output"`
+}
+
+// Compare public Go and both HTTP delivery paths against the same persisted row.
+func checkResponsesReplay(t *testing.T, body, wire, wantAggregate, wantDeltas string) (hardenllm.Result, replayResponse) {
+	t.Helper()
+	gate, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+	fresh, err := client.Call(t.Context(), publicResponsesRequest(t, body))
+	if err != nil || !fresh.Cache.Written || calls.Load() != 1 || cache.writes != 1 {
+		t.Fatalf("fresh result: err=%v written=%t calls=%d writes=%d", err, fresh.Cache.Written, calls.Load(), cache.writes)
+	}
+	row := cache.records[fresh.Cache.OperationHash]
+	before := bytes.Clone(row.ProviderResult)
+	var stored struct {
+		Native map[string]any `json:"nativeResponse"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(before))
+	decoder.UseNumber()
+	if err := decoder.Decode(&stored); err != nil || !reflect.DeepEqual(stored.Native, fresh.NativeResponse) {
+		t.Fatalf("persisted native output differs from fresh output: %s, err=%v", before, err)
+	}
+	read := func(request string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := postOrdinary(gate, "/v1/responses", request)
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Status") != "harden-llm; hit" {
+			t.Fatalf("expected cached HTTP response, got %d %s", w.Code, w.Body)
+		}
+		return w
+	}
+	var buffered replayResponse
+	bufferedBytes := read(body).Body.Bytes()
+	if err := api.Validate("Response", bufferedBytes); err != nil {
+		t.Fatalf("buffered response violates OpenAPI: %v", err)
+	}
+	var typed httpclient.ResponsesOutput
+	if err := json.Unmarshal(bufferedBytes, &typed); err != nil || typed.OutputText != wantAggregate {
+		t.Fatalf("typed Responses output=%q err=%v", typed.OutputText, err)
+	}
+	if err := json.Unmarshal(bufferedBytes, &buffered); err != nil || buffered.Text != wantAggregate {
+		t.Fatalf("buffered aggregate=%q err=%v", buffered.Text, err)
+	}
+	stream := read(strings.TrimSuffix(body, "}") + `,"stream":true}`)
+	var deltas strings.Builder
+	completed := 0
+	for line := range strings.SplitSeq(stream.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var event struct {
+			Type, Delta string
+			Response    replayResponse
+		}
+		if err := json.Unmarshal([]byte(data), &event); err != nil {
+			t.Fatal(err)
+		}
+		switch event.Type {
+		case "response.output_text.delta":
+			deltas.WriteString(event.Delta)
+		case "response.completed":
+			completed++
+			if !reflect.DeepEqual(event.Response, buffered) {
+				t.Fatalf("completed output=%s, buffered=%s", event.Response.Items, buffered.Items)
+			}
+		}
+	}
+	if completed != 1 || deltas.String() != wantDeltas || calls.Load() != 1 || cache.writes != 1 ||
+		!bytes.Equal(before, cache.records[fresh.Cache.OperationHash].ProviderResult) {
+		t.Fatalf("completed=%d deltas=%q calls=%d writes=%d", completed, deltas.String(), calls.Load(), cache.writes)
+	}
+	return fresh, buffered
+}
+
+func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
+	const body = `{"model":"fixture","input":"hello","harden":{"cache":"cache"}}`
+	const reasoning = `{"type":"reasoning","id":"rs_1","summary":[],"extension":"keep"}`
+	const opaque = `{"type":"future_item","vendor":true}`
+	const message = `{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`
+	const unsolicited = `{"type":"web_search_call","status":"completed"}`
+	t.Run("structured malformed reasoning summary", func(t *testing.T) {
+		const structured = `{"model":"fixture","input":"hello","text":{"format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output_text":"{ \"n\": 1 }","output":[{"type":"reasoning","summary":"bad"}]}`
+		checkNativeAggregateRejected(t, structured, wire)
+	})
+	t.Run("malformed reasoning summary alongside assistant message", func(t *testing.T) {
+		const structured = `{"model":"fixture","input":"hello","text":{"format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output":[{"type":"reasoning","summary":"bad"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{ \"n\": 1 }"}]}]}`
+		checkNativeAggregateRejected(t, structured, wire)
+	})
+	t.Run("malformed message item ID", func(t *testing.T) {
+		const wire = `{"status":"completed","output":[{"type":"message","id":7,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("malformed top-level response ID", func(t *testing.T) {
+		const wire = `{"id":123,"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("explicit null summary text", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"type":"extension","text":null}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("invalid reasoning role", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"text":"why"}],"role":null}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("unsolicited search without a message", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "]}"
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("unsolicited search with typeless null content", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + unsolicited + `,{"role":"assistant","content":null}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("null aggregate with valid assistant message", func(t *testing.T) {
+		const structuredWire = `{"status":"completed","output_text":null,"output":[{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"{}"}]}]}`
+		gate, _, cache, calls := searchGateway(t, "responses", []byte(structuredWire))
+		srv := httptest.NewTLSServer(gate.Handler())
+		t.Cleanup(srv.Close)
+		hc, err := httpclient.New(httpclient.Config{BaseURL: srv.URL, APIKey: proxyTestToken, HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := httpclient.ResponsesInput{
+			Model:  "fixture",
+			Input:  []httpclient.ResponseMessage{{Role: "user", Content: "hello"}},
+			Text:   httpclient.ResponseText{Format: httpclient.ResponseFormat{Type: "json_schema", Name: "empty", Schema: json.RawMessage(`{"type":"object","properties":{},"required":[],"additionalProperties":false}`), Strict: true}},
+			Harden: httpclient.ResponseControls{Cache: hardenllm.CacheModeCache},
+		}
+		for i := 0; i < 2; i++ {
+			got, err := hc.Responses(t.Context(), in)
+			if err != nil || got.OutputText != "{}" {
+				t.Fatalf("attempt %d: got=%+v err=%v", i, got, err)
+			}
+		}
+		if calls.Load() != 1 || cache.writes != 1 {
+			t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
+		}
+		const structuredReq = `{"model":"fixture","input":[{"role":"user","content":"hello"}],"text":{"format":{"type":"json_schema","name":"empty","strict":true,"schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		rawJSON := postOrdinary(gate, "/v1/responses", structuredReq)
+		var bufferedFields map[string]json.RawMessage
+		if rawJSON.Code != http.StatusOK || json.Unmarshal(rawJSON.Body.Bytes(), &bufferedFields) != nil || string(bufferedFields["output_text"]) != "null" {
+			t.Fatalf("expected explicit null output_text in buffered JSON: status=%d body=%s", rawJSON.Code, rawJSON.Body)
+		}
+		rawSSE := postOrdinary(gate, "/v1/responses", strings.TrimSuffix(structuredReq, "}")+`,"stream":true}`)
+		if rawSSE.Code != http.StatusOK || !strings.HasPrefix(rawSSE.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("expected SSE stream: status=%d content-type=%q", rawSSE.Code, rawSSE.Header().Get("Content-Type"))
+		}
+		completedCount := 0
+		for line := range strings.SplitSeq(rawSSE.Body.String(), "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			var event struct {
+				Type     string                     `json:"type"`
+				Response map[string]json.RawMessage `json:"response"`
+			}
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == "response.completed" {
+				completedCount++
+				if string(event.Response["output_text"]) != "null" {
+					t.Fatalf("expected explicit null output_text in response.completed: %s", data)
+				}
+			}
+		}
+		if completedCount != 1 {
+			t.Fatalf("completedCount=%d body=%s", completedCount, rawSSE.Body)
+		}
+	})
+	t.Run("null status on assistant message", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"message","id":"msg_original","status":null,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		_, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+		var itemFields map[string]json.RawMessage
+		if len(buffered.Items) != 1 || json.Unmarshal(buffered.Items[0], &itemFields) != nil || string(itemFields["status"]) != "null" {
+			t.Fatalf("expected explicit null item status in delivered output: %s", buffered.Items)
+		}
+	})
+	t.Run("native search typeless preliminary null content", func(t *testing.T) {
+		const searchReq = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output":[{"role":"assistant","content":null},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q"}},{"type":"message","id":"msg_final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkResponsesReplay(t, searchReq, wire, "answer", "answer")
+	})
+	t.Run("cached record with malformed harden field rejected", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + message + "]}"
+		gate, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+		fresh, err := client.Call(t.Context(), publicResponsesRequest(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := cache.records[fresh.Cache.OperationHash]
+		var stored map[string]any
+		if err := json.Unmarshal(row.ProviderResult, &stored); err != nil {
+			t.Fatal(err)
+		}
+		stored["nativeResponse"].(map[string]any)["harden"] = "spoof"
+		row.ProviderResult, err = json.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache.records[fresh.Cache.OperationHash] = row
+		w := postOrdinary(gate, "/v1/responses", body)
+		if w.Code != http.StatusBadGateway || calls.Load() != 1 || cache.writes != 1 {
+			t.Fatalf("HTTP=%d calls=%d writes=%d body=%s", w.Code, calls.Load(), cache.writes, w.Body)
+		}
+	})
+	t.Run("unsolicited search with a message", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "," + message + "]}"
+		fresh, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+		var output []httpclient.ResponseOutputItem
+		for _, raw := range buffered.Items {
+			var item httpclient.ResponseOutputItem
+			if err := json.Unmarshal(raw, &item); err != nil {
+				t.Fatal(err)
+			}
+			output = append(output, item)
+		}
+		if len(fresh.NativeResponse["output"].([]any)) != 2 || len(output) != 2 || output[0].Type != "reasoning" || output[1].Type != "message" || output[1].ID != "msg_original" {
+			t.Fatalf("native=%v delivered=%s", fresh.NativeResponse, buffered.Items)
+		}
+	})
+	for _, tc := range []struct {
+		name     string
+		items    []string
+		existing bool
+	}{
+		{"reasoning", []string{reasoning}, false},
+		{"omitted summary", []string{`{"type":"reasoning"}`}, false},
+		{"optional summary fields", []string{`{"type":"reasoning","summary":[{"text":"why"},{"type":"summary_text"},{"vendor":"keep"}]}`}, false},
+		{"case-sensitive summary extensions", []string{`{"type":"reasoning","summary":[{"text":"why","Type":42,"TEXT":false}]}`}, false},
+		{"opaque item content and case variants", []string{`{"type":"reasoning","Summary":42}`, `{"type":"future_item","content":[{"text":7}],"action":"vendor"}`}, false},
+		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
+		{"with extension", []string{reasoning, opaque}, false},
+		{"existing message", []string{reasoning, message}, true},
+		{"valid summary and extensions alongside existing message", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","Type":42}],"Summary":99}`, `{"type":"future_item","content":[{"text":7}],"action":"vendor"}`, message}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := `{"status":"completed","output_text":"answer","output":[` + strings.Join(tc.items, ",") + "]}"
+			fresh, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+			native := fresh.NativeResponse["output"].([]any)
+			if fresh.Output != "answer" || len(native) != len(tc.items) {
+				t.Fatalf("Go output=%v native=%v", fresh.Output, native)
+			}
+			messageIndex := len(tc.items)
+			wantID := "msg_" + fresh.CallID
+			if tc.existing {
+				messageIndex--
+				wantID = "msg_original"
+			}
+			if len(buffered.Items) != messageIndex+1 {
+				t.Fatalf("delivered items=%s", buffered.Items)
+			}
+			for i := 0; i < messageIndex; i++ {
+				var want, got map[string]any
+				original := json.NewDecoder(strings.NewReader(tc.items[i]))
+				original.UseNumber()
+				if err := original.Decode(&want); err != nil {
+					t.Fatal(err)
+				}
+				delivered := json.NewDecoder(bytes.NewReader(buffered.Items[i]))
+				delivered.UseNumber()
+				if err := delivered.Decode(&got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(native[i], want) {
+					t.Fatalf("item %d: native=%v delivered=%v want=%v", i, native[i], got, want)
+				}
+			}
+			var msg struct {
+				ID, Role, Status, Type string
+				Content                []httpclient.ResponseOutputContent
+			}
+			if err := json.Unmarshal(buffered.Items[messageIndex], &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.ID != wantID || msg.Role != "assistant" || msg.Status != "completed" || msg.Type != "message" ||
+				len(msg.Content) != 1 || msg.Content[0].Type != "output_text" || msg.Content[0].Text != "answer" {
+				t.Fatalf("projected assistant message=%s", buffered.Items[messageIndex])
+			}
+		})
+	}
+}
+
+func checkNativeAggregateRejected(t *testing.T, body, wire string) {
+	t.Helper()
+	gate, _, cache, calls := searchGateway(t, "responses", []byte(wire))
+	rec := postOrdinary(gate, "/v1/responses", body)
+	var failure struct{ Error struct{ Code string } }
+	if err := json.Unmarshal(rec.Body.Bytes(), &failure); err != nil || rec.Code != 502 || failure.Error.Code != "NATIVE_OUTPUT_INVALID" || calls.Load() != 1 || cache.writes != 0 {
+		t.Fatalf("HTTP=%d code=%q calls=%d writes=%d err=%v", rec.Code, failure.Error.Code, calls.Load(), cache.writes, err)
+	}
+}
 
 func TestOpenAIContractNativeResponseReplay(t *testing.T) {
 	const response = `{"id":"resp_original","model":"provider-model","created_at":123,"object":"response","status":"completed","parallel_tool_calls":false,"extension":{"n":9007199254740993,"optional":null},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5,"extra":true},"output":[{"type":"reasoning","id":"rs_original","summary":[{"type":"summary_text","text":"why"}]},{"type":"future_item","future":true},{"type":"message","id":"msg_original","status":"completed","role":"assistant","content":[{"type":"output_text","annotations":[],"text":"answer","extra":false}]}]}`

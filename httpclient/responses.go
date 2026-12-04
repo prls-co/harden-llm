@@ -93,6 +93,124 @@ type ResponseAnnotation struct {
 	Title      string `json:"title"`
 }
 
+// OpenAPI fields are case-sensitive. A case variant can be an opaque extension
+// of an unrelated type. Decode only exact keys into their typed destinations.
+type responseFields map[string]json.RawMessage
+
+func (fields responseFields) decode(destinations map[string]any) error {
+	for key, dst := range destinations {
+		if raw, ok := fields[key]; ok {
+			if err := json.Unmarshal(raw, dst); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func decodeResponseObject(data []byte, destinations map[string]any) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	return fields.decode(destinations)
+}
+
+func (out *ResponsesOutput) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"model": &out.Model, "output_text": &out.OutputText, "harden": &out.Harden, "output": &out.Output,
+	})
+}
+
+func (item *ResponseOutputItem) UnmarshalJSON(data []byte) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	var decoded ResponseOutputItem
+	if err := fields.decode(map[string]any{"type": &decoded.Type, "id": &decoded.ID, "status": &decoded.Status}); err != nil {
+		return err
+	}
+	var err error
+	kind := decoded.Type
+	if _, typed := fields["type"]; !typed {
+		var role string
+		if err := fields.decode(map[string]any{"role": &role}); err != nil {
+			return err
+		}
+		if role == "" || role == "assistant" {
+			kind = "message"
+		}
+	}
+	switch kind {
+	case "reasoning":
+		err = fields.decode(map[string]any{"summary": &decoded.Summary})
+	case "message":
+		err = fields.decode(map[string]any{"content": &decoded.Content})
+	case "web_search_call":
+		err = fields.decode(map[string]any{"action": &decoded.Action})
+	}
+	if err == nil {
+		*item = decoded
+	}
+	return err
+}
+
+func (part *ResponseSummaryPart) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{"type": &part.Type, "text": &part.Text})
+}
+
+func (content *ResponseOutputContent) UnmarshalJSON(data []byte) error {
+	var decoded ResponseOutputContent
+	if err := decodeResponseVariant(data, &decoded.Type, "output_text", map[string]any{
+		"text": &decoded.Text, "annotations": &decoded.Annotations,
+	}); err != nil {
+		return err
+	}
+	*content = decoded
+	return nil
+}
+
+func (action *ResponseSearchAction) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"type": &action.Type, "query": &action.Query, "url": &action.URL, "pattern": &action.Pattern, "sources": &action.Sources,
+	})
+}
+
+func (source *ResponseSearchSource) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{"type": &source.Type, "url": &source.URL})
+}
+
+func (annotation *ResponseAnnotation) UnmarshalJSON(data []byte) error {
+	var decoded ResponseAnnotation
+	if err := decodeResponseVariant(data, &decoded.Type, "url_citation", map[string]any{
+		"start_index": &decoded.StartIndex, "end_index": &decoded.EndIndex,
+		"url": &decoded.URL, "title": &decoded.Title,
+	}); err != nil {
+		return err
+	}
+	*annotation = decoded
+	return nil
+}
+
+// A sparse known form may omit its discriminator. An explicit extension
+// keeps its kind and does not project its private fields onto the known form.
+func decodeResponseVariant(data []byte, kind *string, known string, destinations map[string]any) error {
+	var fields responseFields
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, present := fields["type"]; present {
+		if err := fields.decode(map[string]any{"type": kind}); err != nil {
+			return err
+		}
+		if *kind != known {
+			return nil
+		}
+	}
+	return fields.decode(destinations)
+}
+
 // ResponsesFailure preserves the authoritative terminal error and optional
 // execution metadata. Its Error string never includes remote output or input.
 type ResponsesFailure struct {
@@ -211,13 +329,11 @@ func (client *Client) Responses(ctx context.Context, input ResponsesInput) (Resp
 	}
 	if out.OutputText == "" {
 		var text strings.Builder
+		// The wire decoder projects text only from recognized message parts,
+		// including sparse parts with an omitted discriminator.
 		for _, item := range out.Output {
-			if item.Type == "message" {
-				for _, part := range item.Content {
-					if part.Type == "output_text" {
-						text.WriteString(part.Text)
-					}
-				}
+			for _, part := range item.Content {
+				text.WriteString(part.Text)
 			}
 		}
 		out.OutputText = text.String()

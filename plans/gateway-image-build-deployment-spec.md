@@ -26,7 +26,7 @@ decision.
 
 ## 2. Artifact and production identity
 
-The production gateway and batch worker run `v0.2.1` at `c43f467a1210ea4ccb4312669a41aedd9b1bbe01`. The frontend runs its `v0.2.0` image from `4cdb11c3fcabf22a2d902ae55a36514d63138f63`. The [PR #191 production receipt](evidence/harden-llm/pr-191/production-release/receipt.json) identifies each component, its image and its acceptance checks. The private pre-rollout descriptor is retained as `checkpoints/production-before-v0.2.1.json` alongside the production descriptor.
+The production gateway and batch worker run `v0.2.1` at `c43f467a1210ea4ccb4312669a41aedd9b1bbe01`. Phoenix retains its `v0.2.0` image from `4cdb11c3fcabf22a2d902ae55a36514d63138f63`. The [PR #191 production receipt](evidence/harden-llm/pr-191/production-release/receipt.json) identifies each component, its image and its acceptance checks. The private pre-rollout descriptor is retained as `checkpoints/production-before-v0.2.1.json` alongside the production descriptor.
 
 The [issue #188 receipt](evidence/harden-llm/issue-188/production-release/receipt.json) records the previous rollout of all three components.
 
@@ -390,15 +390,27 @@ already-built or already-deployed image.
    daemon. A local image on another machine is not a production artifact.
 2. Capture a mode-restricted copy and checksum of the current host descriptor
    before changing it. Preserve its owner and mode.
-3. Set only the gateway `serviceImageOverrides` reference to the new local
-   immutable-by-policy tag, the gateway `expectedImage` to the exact local
-   image ID, and the gateway's release identity to the full application SHA.
-   Preserve all other descriptor values and all unrelated services.
-4. Run `node scripts/production-config.mjs check --descriptor
-   /home/kirill/.config/harden-llm/production.json --services harden-llm-gateway
-   --expected-release <full-source-sha>`. The command verifies that the desired
-   local tag resolves to the expected image ID and that the desired version and
-   release metadata agree. Interpret its exit status as follows:
+3. For the batch-enabled descriptor, set the gateway and worker entries in
+   `serviceImageOverrides` to the same certified tag, and both services'
+   `expectedImage` fields to its exact local image ID. Set their release
+   fields in `identityEnvironment` and applicable `serviceEnvironmentOverrides`
+   to the same full source SHA before checking either service. Preserve the
+   remaining settings. A deployment without the batch overlay updates the
+   gateway entry and proceeds directly to the gateway stage.
+4. Use the protected descriptor and Docker context that own these services.
+   Set `release_sha` to the certified 40-character source for this operation.
+   Define the scoped controller command in Bash:
+
+   ```bash
+   descriptor=/home/kirill/.config/harden-llm/production.json
+   controller() {
+     node scripts/production-config.mjs "$1" --descriptor "$descriptor" \
+       --services "$2" --expected-release "$3"
+   }
+   ```
+
+   For each service run `check` first. Review its result before running
+   `apply`. Use these exit codes for both promotion and rollback.
 
    | Operation | Exit | Meaning and required action |
    | --- | ---: | --- |
@@ -412,15 +424,62 @@ already-built or already-deployed image.
    unavailable desired images, wrong desired release metadata, unapproved
    fields, and unexplained configuration changes are blockers. Expected
    running-image/release differences can proceed only after every field is
-   reviewed as part of this gateway-only promotion. Do not join `check` and
-   `apply` with `&&` or `||` because that loses this review boundary.
-5. After that review, run the matching explicit `apply` command only for
-   `harden-llm-gateway` and the same full source SHA. Never apply an unreviewed
-   complete Compose graph as part of a gateway release. Candidate desired
-   mismatches and difference kinds outside the descriptor allowlist are
-   rejected before Compose `up`. If `apply` exits `1`, do not retry blindly:
-   Compose may already have run before a post-apply convergence failure. Inspect
-   the scoped runtime and use the rollback procedure when convergence failed.
+   reviewed for the selected service. Keep the review and apply as separate operations.
+5. With the batch overlay, follow the [staged batch procedure](../docs/cpa-batch-jobs.md#21-production-controller-rollout).
+
+   - Run `controller check harden-llm-batch-worker "$release_sha"`. After
+     reviewing allowed differences, apply with
+     `controller apply harden-llm-batch-worker "$release_sha"`. Require the
+     follow-up scoped check to exit 0. The worker has process health. Its
+     HTTP health check is intentionally disabled.
+   - Run the matching binary against the exact container returned by a fresh
+     worker check. From the repository root, reuse the controller's Docker
+     context and transport environment, including any descriptor-supplied
+     `DOCKER_CONFIG`, TLS and socket settings:
+
+     ```bash
+     node --input-type=module - "$descriptor" "$release_sha" <<'JS'
+     import { spawnSync } from "node:child_process";
+     import { buildComposeEnvironment, loadDescriptor, runCheck } from "./scripts/production-config.mjs";
+     const [path, expectedRelease] = process.argv.slice(2);
+     const descriptor = loadDescriptor(path);
+     const checked = runCheck(descriptor, { services: ["harden-llm-batch-worker"], expectedRelease });
+     const id = checked.runtime[0]?.container?.Id;
+     if (!checked.runtimeVerified || checked.differences.length || !/^[0-9a-f]{64}$/.test(id ?? "")) {
+       throw new Error("worker equivalence and container identity are required");
+     }
+     const child = spawnSync("docker", ["--context", descriptor.dockerContext, "exec", id,
+       "/harden-llm-gateway", "batch-upgrade"], { env: buildComposeEnvironment(checked.resolved), stdio: "inherit" });
+     process.exitCode = child.status ?? 1;
+     JS
+     ```
+
+     Require successful exit, `v2_ready` and the configured pool ID. The
+     command confirms that the workflow generation matches the active
+     database marker. The reported `outstanding` counts current V2 permits
+     and can be positive after a successful handoff. A step requiring an idle
+     pool must quiesce submissions and establish its own drain condition.
+     From the approved Temporal endpoint and namespace,
+     verify a poller owned by this worker after its container start for each
+     queue/type. Supply the worker's configured queue in `queue`. Use the
+     deployment's Temporal CLI connection settings for these read-only calls:
+
+     ```bash
+     temporal task-queue describe --legacy-mode --task-queue "$queue" --task-queue-type-legacy workflow
+     temporal task-queue describe --legacy-mode --task-queue "$queue" --task-queue-type-legacy activity
+     temporal task-queue describe --legacy-mode --task-queue "$queue/provider" --task-queue-type-legacy activity
+     ```
+
+   - Run `controller check harden-llm-gateway "$release_sha"`. After reviewing
+     allowed differences run `controller apply harden-llm-gateway "$release_sha"`.
+     When web runtime inputs change, first set the web `serviceImageOverrides`
+     entry, `expectedImage`, and both `HARDEN_LLM_RELEASE` and
+     `HARDEN_LLM_WEB_RELEASE` in the web identity and service environment
+     overrides for its certified `web_sha`. Then run
+     `controller check harden-llm-web "$web_sha"` and, after review,
+     `controller apply harden-llm-web "$web_sha"`, using the web image's own
+     certified full SHA. If an apply fails, inspect actual convergence before
+     another action. Compose may already have run.
 6. Re-run `check`; require `equivalent`. Verify the gateway is running and
    healthy with zero unexpected restarts, its container image ID and release
    environment match the selected build, API `/healthz` and `/readyz` return
@@ -431,8 +490,8 @@ already-built or already-deployed image.
    The historical `audit-artifacts` CLI is retired; never restore it as a fallback.
    Artifact-storage changes require their separately selected integrity tests.
    Do not invoke browser or paid-provider checks automatically.
-8. Record branch, source SHA, image tag and ID, descriptor before/after
-   checksums, affected service, health/HTTP results, and checks not performed
+8. Record branch, source SHA, image tag and ID per selected service, descriptor
+   before/after checksums, worker poller/readiness and health/HTTP results, and checks not performed
    in `docs/release-certification.md`.
 
 If a descriptor change selects the already-running exact image and every
@@ -449,14 +508,23 @@ the reference cutover runbook for this boundary.
 
 1. Stop if the intended prior image is not present on the target daemon or its
    image ID/version cannot be verified.
-2. Use the private descriptor checkpoint as evidence for the prior gateway
-   values. Copy only the gateway image, expected image ID, and gateway release
-   identity fields into the current descriptor. Do not replace later unrelated
-   service or configuration changes with an old whole-descriptor checkpoint.
-3. Run the service-specific scoped `check`, review its differences using the
-   exit table above, then run scoped `apply` with the prior full source SHA.
-4. Verify gateway health, image ID, release identity, API/web and reference
-   feature-status probes, and the shared storage owner identities again.
+2. Verify the previous release supports the current schema, Temporal workflow
+   generation and batch policy. For a batch-enabled descriptor, copy only the
+   gateway **and worker** image tags, expected image IDs and release environment
+   identities from the checkpoint into the current descriptor. Preserve web,
+   shared services and any later unrelated settings. Use the matching prior
+   gateway fields alone for a deployment without the batch overlay.
+3. Set `release_sha` to the previous full source SHA. With the batch overlay,
+   repeat section 5's worker check/apply, `batch-upgrade` and three poller
+   checks before gateway check/apply. With the base descriptor, proceed
+   directly to gateway check/apply. For a selected web rollback restore
+   its prior image override, expected image ID and both web release values
+   before its separate check/apply with the prior `web_sha`. The section 5
+   exit table applies at each stage.
+4. Require scoped `check` exit 0 and the expected image and release identity
+   for each selected service. Confirm worker pollers when the batch overlay
+   is present. Verify gateway health, API/web and reference probes and
+   shared storage owner identities.
 5. Retain the failed release image and diagnostics until the cause is
    understood. Do not delete volumes, databases, sessions, or unrelated
    containers during rollback.

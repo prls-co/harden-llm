@@ -14,13 +14,29 @@ import (
 )
 
 func nativeSearchFixture(sources ...SearchSource) *SearchResult {
-	return &SearchResult{Mode: "native", CostStatus: "unavailable", Sources: append([]SearchSource{}, sources...)}
+	return NewSearchResult(SearchModeNative, sources...)
 }
 
 func assertSearchValidity(t *testing.T, result *SearchResult, wantValid bool) {
 	t.Helper()
 	if err := ValidateSearchResult(result); (err == nil) != wantValid {
 		t.Fatalf("valid=%t, error=%v", wantValid, err)
+	}
+}
+
+type searchMutationCase struct {
+	name   string
+	mutate func(*SearchResult)
+}
+
+func assertRejectedSearchMutations(t *testing.T, valid func() *SearchResult, cases []searchMutationCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := valid()
+			tc.mutate(result)
+			assertSearchValidity(t, result, false)
+		})
 	}
 }
 
@@ -35,26 +51,18 @@ func TestRecoveryIntegritySearchAdmission(t *testing.T) {
 	}
 	assertSearchValidity(t, nil, true)
 	assertSearchValidity(t, valid(), true)
-	for _, test := range []struct {
-		name   string
-		mutate func(*SearchResult)
-	}{
+	assertRejectedSearchMutations(t, valid, []searchMutationCase{
 		{name: "mode", mutate: func(result *SearchResult) { result.Mode = "other" }},
 		{name: "cost status", mutate: func(result *SearchResult) { result.CostStatus = "exact" }},
 		{name: "nil sources", mutate: func(result *SearchResult) { result.Sources = nil }},
-		{name: "source limit", mutate: func(result *SearchResult) { result.Sources = make([]SearchSource, 51) }},
+		{name: "source limit", mutate: func(result *SearchResult) { result.Sources = make([]SearchSource, MaxSearchSources+1) }},
 		{name: "source URL", mutate: func(result *SearchResult) { result.Sources[0].URL = "javascript:alert(1)" }},
 		{name: "citation URL", mutate: func(result *SearchResult) { result.Citations[0].URL = "https://user:pass@example.test/source" }},
 		{name: "citation range", mutate: func(result *SearchResult) { result.Citations[0].EndIndex = result.Citations[0].StartIndex }},
-		{name: "entry point code points", mutate: func(result *SearchResult) { result.EntryPointHTML = strings.Repeat("é", 32769) }},
-	} {
-		test := test
-		t.Run(test.name, func(t *testing.T) {
-			result := valid()
-			test.mutate(result)
-			assertSearchValidity(t, result, false)
-		})
-	}
+		{name: "entry point code points", mutate: func(result *SearchResult) {
+			result.EntryPointHTML = strings.Repeat("é", MaxSearchEntryPointCodePoints+1)
+		}},
+	})
 	if !ValidSearchURL("https://example.test/path?q=1") || !ValidSearchURL("http://example.test/path") {
 		t.Fatal("valid search URLs rejected")
 	}
@@ -62,6 +70,13 @@ func TestRecoveryIntegritySearchAdmission(t *testing.T) {
 		if ValidSearchURL(value) {
 			t.Fatalf("invalid search URL accepted: %q", value)
 		}
+	}
+	assertSearchValidity(t, NewSearchResult(SearchModeNative), true)
+	if _, ok := ParseNativeSearchCall(map[string]any{"id": 123}); ok {
+		t.Fatal("ParseNativeSearchCall accepted non-string id")
+	}
+	if call, ok := ParseNativeSearchCall(map[string]any{"id": "ws_1", "status": "completed", "action": map[string]any{"type": "search", "query": "go"}}); !ok || call.ID != "ws_1" || call.Action == nil || call.Action.Query != "go" {
+		t.Fatalf("ParseNativeSearchCall valid item = %+v, %v", call, ok)
 	}
 }
 
@@ -74,10 +89,7 @@ func TestSearchProvenanceValidation(t *testing.T) {
 		return result
 	}
 	assertSearchValidity(t, valid(), true)
-	cases := []struct {
-		name string
-		edit func(*SearchResult)
-	}{
+	assertRejectedSearchMutations(t, valid, []searchMutationCase{
 		{"bad status", func(s *SearchResult) { s.Calls[0].Status = "INVALID" }},
 		{"bad action", func(s *SearchResult) { s.Calls[0].Action.Type = "bad-type" }},
 		{"bad URL", func(s *SearchResult) { s.Calls[0].Action.URL = "file:///etc/passwd" }},
@@ -94,14 +106,7 @@ func TestSearchProvenanceValidation(t *testing.T) {
 		{"citations without hash", func(s *SearchResult) {
 			s.Citations = []SearchCitation{{URL: "https://example.test/a", StartIndex: 0, EndIndex: 1}}
 		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := valid()
-			tc.edit(s)
-			assertSearchValidity(t, s, false)
-		})
-	}
+	})
 }
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-244 TEST-534
@@ -173,7 +178,7 @@ func TestRecoverySearchEvidenceStaysOnItsGenerationBranch(t *testing.T) {
 				}
 			}
 
-			cache.found = true
+			cache.enableReplay()
 			var replaySteps []scriptedAttempt
 			if tc.rerun {
 				// The original branch misses. The independently keyed rerun hits.
