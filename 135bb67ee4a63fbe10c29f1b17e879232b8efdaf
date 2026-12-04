@@ -1,0 +1,196 @@
+{
+  "verifiedAt": "2026-12-04T04:13:50.069364+00:00",
+  "branch": "fix/runtime-responses-closeout",
+  "localHead": "135bb67ee4a63fbe10c29f1b17e879232b8efdaf",
+  "remoteHead": "135bb67ee4a63fbe10c29f1b17e879232b8efdaf",
+  "hostedHead": "135bb67ee4a63fbe10c29f1b17e879232b8efdaf",
+  "hostedRun": "https://github.com/prls-co/harden-llm/actions/runs/47261989704",
+  "hostedAttempt": 1,
+  "fastJob": "https://github.com/prls-co/harden-llm/actions/runs/47261989704/job/144803475841",
+  "base": "a9943123c3487d29ae48ad2a7067492f4fccfb91",
+  "integrationMerge": "68fe3c37c2f42192a16c84af83970e6e0b9c5d7d",
+  "localLog": "tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/final-gate.log",
+  "localAndHostedReports": [
+    {
+      "source": "local",
+      "accepted": true,
+      "path": "tmp/test-feedback/runner-1796357622715-1635145-ad87ac342ba62e3e.json",
+      "sha256": "51ffa40f08f11b58371a6b321b02d61ef546c501e7d45782e27f04f46aa4782d",
+      "manifestSha256": "6220c6972c46e4e298e50d029fbb062cc8ef9c7c38f207f365f43a265e266372",
+      "seed": 104729,
+      "tasks": {
+        "go-build": 81746,
+        "go-static": 19837,
+        "runner-contracts": 119159,
+        "go-unit": 104965,
+        "go-parity": 37968,
+        "go-api": 33845,
+        "go-observability": 33355,
+        "frontend-ui-package": 154681,
+        "frontend-deterministic": 405715,
+        "client-core": 724,
+        "run-progress-client": 2340
+      },
+      "taskSpanMs": 525170
+    },
+    {
+      "source": "github-actions",
+      "accepted": true,
+      "path": "tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/hosted/runner-1796356384511-2846-c80f079890025837.json",
+      "sha256": "ae69620c0cce88abc2946f35f59fdfbb89d953340a40b1127d6e92808171755f",
+      "manifestSha256": "6220c6972c46e4e298e50d029fbb062cc8ef9c7c38f207f365f43a265e266372",
+      "seed": 104729,
+      "tasks": {
+        "go-build": 15502,
+        "go-static": 43838,
+        "runner-contracts": 32701,
+        "go-unit": 77223,
+        "go-parity": 10225,
+        "go-api": 23707,
+        "go-observability": 20363,
+        "frontend-ui-package": 86979,
+        "frontend-deterministic": 163406,
+        "client-core": 254,
+        "run-progress-client": 525
+      },
+      "taskSpanMs": 196200
+    }
+  ],
+  "focusedPackages": 4,
+  "racePackages": 2,
+  "controllerTests": 42,
+  "format": "pass",
+  "lint": "pass",
+  "diffCheck": "pass",
+  "worktree": "clean",
+  "scope": "feature-branch qualification and dev PR",
+  "history": {
+    "fixtureOrder": [
+      "aggregate",
+      "valid",
+      "conflict"
+    ],
+    "writerFileSha256": {
+      "old-write": [
+        "f0e6e1acfc80696beb0393fa491dd21cab97c7320c044606462caba2d5a63631",
+        "d0a221dd3409a0778b0b80af62af545dab7553718a3bb3740eb1299e94381595",
+        "b3151987a9942783dc502f45258ab8f9f90c5782154aa589968736dd144b08de"
+      ],
+      "candidate-write": [
+        "70c9d048ad6b86c1ebacf89f788129af320782637ebde0604cbdec398579b6fd",
+        "f7d649ae8b010722daf4ad6aeb18a9653822716729e9344a78642695847285a4",
+        "f0179d03fc3cea9b8aa1702e0c6775ef98e70afa398679370ac174e531d81427"
+      ]
+    },
+    "readers": {
+      "base-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "f0e6e1acfc80696beb0393fa491dd21cab97c7320c044606462caba2d5a63631"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "d0a221dd3409a0778b0b80af62af545dab7553718a3bb3740eb1299e94381595"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "b3151987a9942783dc502f45258ab8f9f90c5782154aa589968736dd144b08de"
+        }
+      ],
+      "candidate-read": [
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "f0e6e1acfc80696beb0393fa491dd21cab97c7320c044606462caba2d5a63631"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "d0a221dd3409a0778b0b80af62af545dab7553718a3bb3740eb1299e94381595"
+        },
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "b3151987a9942783dc502f45258ab8f9f90c5782154aa589968736dd144b08de"
+        }
+      ],
+      "rollback-read": [
+        {
+          "status": 502,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "70c9d048ad6b86c1ebacf89f788129af320782637ebde0604cbdec398579b6fd"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "f7d649ae8b010722daf4ad6aeb18a9653822716729e9344a78642695847285a4"
+        },
+        {
+          "status": 200,
+          "providerCalls": 0,
+          "writes": 0,
+          "sha256": "f0179d03fc3cea9b8aa1702e0c6775ef98e70afa398679370ac174e531d81427"
+        }
+      ]
+    }
+  },
+  "targetedFailureInjection": {
+    "gatewayExit": 71,
+    "historicalReaderExit": 72
+  },
+  "roborev": {
+    "head": "135bb67ee4a63fbe10c29f1b17e879232b8efdaf",
+    "job": 117,
+    "verdict": "pass",
+    "findings": 0
+  },
+  "localToolchainControls": {
+    "ERL_FLAGS": "+S 4:4",
+    "GOMAXPROCS": 2,
+    "seed": 104729,
+    "runnerStdout": "mirrored to an ignored TAP file for diagnostics"
+  },
+  "earlierLocalResults": [
+    {
+      "source": "68fe3c3",
+      "task": "runner-contracts",
+      "passed": 70,
+      "cases": 72,
+      "followup": "Standalone diagnostic 72/72 in 190.482 seconds. The original report omitted the two names."
+    },
+    {
+      "source": "d4c8f8a",
+      "task": "runner-contracts",
+      "timedOut": true,
+      "wallTimeMs": 180058
+    },
+    {
+      "source": "fc790c1",
+      "fastTasksPassed": 11,
+      "runnerContractCasesPassed": 72
+    },
+    {
+      "source": "135bb67ee4a63fbe10c29f1b17e879232b8efdaf",
+      "task": "runner-contracts",
+      "timedOut": true,
+      "wallTimeMs": 425072,
+      "successfulFastTasks": 10,
+      "reportPath": "tmp/test-feedback/runner-1796356979242-1580716-ec202d3a075120c2.json",
+      "reportSha256": "cf4eca3647fe04ecf5548e54112c71fc25c00d8b594d894142b21c8f0e530913",
+      "log": "tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/overload-final-gate.log",
+      "observation": "During host contention, only the first six TAP cases finished before the runner deadline. The original deadlines and assertions were retained."
+    }
+  ],
+  "finalGateLog": "tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/qualification-after-overload.log"
+}
