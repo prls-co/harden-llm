@@ -149,6 +149,7 @@ func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			cleanupTelemetryRuntime(t, telemetryRuntime)
 			ctx := t.Context()
 			telemetryRuntime.Logger().InfoContext(ctx, "blocked-log")
 			_, span := telemetryRuntime.TracerProvider().Tracer("deadline-expiry").Start(ctx, "blocked-span")
@@ -236,6 +237,7 @@ func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			cleanupTelemetryRuntime(t, telemetryRuntime)
 			ctx := t.Context()
 			telemetryRuntime.Logger().InfoContext(ctx, "queued-log")
 			_, span := telemetryRuntime.TracerProvider().Tracer("budget-ok").Start(ctx, "queued-span")
@@ -288,6 +290,7 @@ func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
+			cleanupTelemetryRuntime(t, telemetryRuntime)
 			ctx := t.Context()
 			telemetryRuntime.Logger().InfoContext(ctx, "flushed-log")
 			_, span := telemetryRuntime.TracerProvider().Tracer("concurrent-stop").Start(ctx, "flushed-span")
@@ -316,6 +319,15 @@ func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T)
 				}
 			}
 		})
+	})
+}
+
+func cleanupTelemetryRuntime(t *testing.T, runtime *TelemetryRuntime) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		_ = runtime.Shutdown(ctx)
 	})
 }
 
