@@ -232,15 +232,17 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 		return errors.New("gateway: telemetry shutdown context is required")
 	}
 	runtime.shutdownOnce.Do(func() {
-		if err := ctx.Err(); err != nil {
+		flushCtx, teardownCtx, cancelWindows := reserveTelemetryTeardown(ctx)
+		defer cancelWindows()
+		if err := flushCtx.Err(); err != nil {
 			runtime.gate.abort(err)
 		}
-		stopAbort := context.AfterFunc(ctx, func() {
-			runtime.gate.abort(ctx.Err())
+		stopAbort := context.AfterFunc(flushCtx, func() {
+			runtime.gate.abort(flushCtx.Err())
 		})
 		defer stopAbort()
-		var shutdownErrors []error
-		for _, provider := range []struct {
+
+		providers := []struct {
 			signal string
 			flush  func(context.Context) error
 			stop   func(context.Context) error
@@ -248,26 +250,37 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 			{signal: "logs", flush: runtime.loggerProvider.ForceFlush, stop: runtime.loggerProvider.Shutdown},
 			{signal: "metrics", flush: runtime.meterProvider.ForceFlush, stop: runtime.meterProvider.Shutdown},
 			{signal: "traces", flush: runtime.tracerProvider.ForceFlush, stop: runtime.tracerProvider.Shutdown},
-		} {
-			if err := provider.flush(ctx); err != nil {
+		}
+		var shutdownErrors []error
+		for _, provider := range providers {
+			if err := provider.flush(flushCtx); err != nil {
 				runtime.reporter.report(provider.signal, "flush")
 				shutdownErrors = append(shutdownErrors, err)
 			}
-			stopCtx := ctx
-			var cancelStop context.CancelFunc
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				runtime.gate.abort(ctxErr)
-				shutdownErrors = append(shutdownErrors, ctxErr)
-				stopCtx, cancelStop = context.WithTimeout(context.WithoutCancel(ctx), 100*time.Millisecond)
+		}
+		if flushCtx.Err() == nil {
+			for _, provider := range providers {
+				if err := provider.stop(teardownCtx); err != nil {
+					runtime.reporter.report(provider.signal, "shutdown")
+					shutdownErrors = append(shutdownErrors, err)
+				}
 			}
-			err := provider.stop(stopCtx)
-			if cancelStop != nil {
-				cancelStop()
+		} else {
+			runtime.gate.abort(flushCtx.Err())
+			stopErrors := make([]error, len(providers))
+			var stopWG sync.WaitGroup
+			for i, provider := range providers {
+				stopWG.Add(1)
+				go func(index int, signal string, stop func(context.Context) error) {
+					defer stopWG.Done()
+					if err := stop(teardownCtx); err != nil {
+						runtime.reporter.report(signal, "shutdown")
+						stopErrors[index] = err
+					}
+				}(i, provider.signal, provider.stop)
 			}
-			if err != nil {
-				runtime.reporter.report(provider.signal, "shutdown")
-				shutdownErrors = append(shutdownErrors, err)
-			}
+			stopWG.Wait()
+			shutdownErrors = append(shutdownErrors, stopErrors...)
 		}
 		runtime.gate.close(context.Canceled)
 		runtime.shutdownErr = errors.Join(shutdownErrors...)
@@ -301,13 +314,42 @@ func (reporter *telemetryFailureReporter) report(signal, operation string) {
 	)
 }
 
+func reserveTelemetryTeardown(ctx context.Context) (flushCtx, teardownCtx context.Context, cancel func()) {
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		return ctx, ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return ctx, ctx, func() {}
+	}
+	reserve := min(100*time.Millisecond, remaining/4)
+	if reserve < 15*time.Millisecond {
+		reserve = remaining / 2
+	}
+	flushCtx, cancelFlush := context.WithDeadline(ctx, deadline.Add(-reserve))
+	teardownCtx, cancelTeardown := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	stopParent := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancelTeardown()
+		}
+	})
+	return flushCtx, teardownCtx, func() {
+		stopParent()
+		cancelFlush()
+		cancelTeardown()
+	}
+}
+
 type exportGate struct {
-	mu     sync.Mutex
-	closed bool
-	cause  error
-	ctx    context.Context
-	cancel context.CancelCauseFunc
-	wg     sync.WaitGroup
+	mu             sync.Mutex
+	closed         bool
+	shutdownClosed bool
+	cause          error
+	ctx            context.Context
+	cancel         context.CancelCauseFunc
+	wg             sync.WaitGroup
+	shutdownWG     sync.WaitGroup
 }
 
 func newExportGate() *exportGate {
@@ -358,6 +400,22 @@ func (gate *exportGate) abort(cause error) {
 func (gate *exportGate) close(cause error) {
 	gate.abort(cause)
 	gate.wg.Wait()
+	gate.mu.Lock()
+	gate.shutdownClosed = true
+	gate.mu.Unlock()
+	gate.shutdownWG.Wait()
+}
+
+func (gate *exportGate) runShutdown(ctx context.Context, fn func(context.Context) error) error {
+	gate.mu.Lock()
+	if gate.shutdownClosed {
+		gate.mu.Unlock()
+		return context.Canceled
+	}
+	gate.shutdownWG.Add(1)
+	gate.mu.Unlock()
+	defer gate.shutdownWG.Done()
+	return fn(ctx)
 }
 
 type reportingSpanExporter struct {
@@ -377,7 +435,7 @@ func (exporter *reportingSpanExporter) ExportSpans(ctx context.Context, spans []
 }
 
 func (exporter *reportingSpanExporter) Shutdown(ctx context.Context) error {
-	err := exporter.next.Shutdown(ctx)
+	err := exporter.gate.runShutdown(ctx, exporter.next.Shutdown)
 	if err != nil {
 		exporter.reporter.report("traces", "shutdown")
 	}
@@ -409,7 +467,7 @@ func (exporter *reportingLogExporter) ForceFlush(ctx context.Context) error {
 }
 
 func (exporter *reportingLogExporter) Shutdown(ctx context.Context) error {
-	err := exporter.next.Shutdown(ctx)
+	err := exporter.gate.runShutdown(ctx, exporter.next.Shutdown)
 	if err != nil {
 		exporter.reporter.report("logs", "shutdown")
 	}
@@ -449,7 +507,7 @@ func (exporter *reportingMetricExporter) ForceFlush(ctx context.Context) error {
 }
 
 func (exporter *reportingMetricExporter) Shutdown(ctx context.Context) error {
-	err := exporter.next.Shutdown(ctx)
+	err := exporter.gate.runShutdown(ctx, exporter.next.Shutdown)
 	if err != nil {
 		exporter.reporter.report("metrics", "shutdown")
 	}
