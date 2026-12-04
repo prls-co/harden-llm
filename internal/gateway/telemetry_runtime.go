@@ -62,6 +62,7 @@ type TelemetryRuntime struct {
 	loggerProvider *sdklog.LoggerProvider
 	logger         *slog.Logger
 	reporter       *telemetryFailureReporter
+	gate           *exportGate
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -157,9 +158,10 @@ func NewTelemetryRuntime(ctx context.Context, config TelemetryRuntimeConfig) (*T
 		attribute.String("service.version", config.Release),
 		attribute.String("deployment.environment.name", config.Environment),
 	)
+	gate := newExportGate()
 	traceOptions := []sdktrace.TracerProviderOption{sdktrace.WithResource(processResource)}
 	if config.TraceExporter != nil {
-		exporter := &reportingSpanExporter{next: config.TraceExporter, reporter: reporter}
+		exporter := &reportingSpanExporter{next: config.TraceExporter, reporter: reporter, gate: gate}
 		traceOptions = append(traceOptions, sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exporter,
 			sdktrace.WithMaxQueueSize(TelemetryQueueSize), sdktrace.WithMaxExportBatchSize(TelemetryBatchSize),
 			sdktrace.WithBatchTimeout(config.BatchInterval), sdktrace.WithExportTimeout(config.ExportTimeout),
@@ -169,7 +171,7 @@ func NewTelemetryRuntime(ctx context.Context, config TelemetryRuntimeConfig) (*T
 
 	meterOptions := []sdkmetric.Option{sdkmetric.WithResource(processResource)}
 	if config.MetricExporter != nil {
-		exporter := &reportingMetricExporter{next: config.MetricExporter, reporter: reporter}
+		exporter := &reportingMetricExporter{next: config.MetricExporter, reporter: reporter, gate: gate}
 		reader := sdkmetric.NewPeriodicReader(exporter,
 			sdkmetric.WithInterval(config.ExportInterval), sdkmetric.WithTimeout(config.ExportTimeout),
 		)
@@ -179,7 +181,7 @@ func NewTelemetryRuntime(ctx context.Context, config TelemetryRuntimeConfig) (*T
 
 	logOptions := []sdklog.LoggerProviderOption{sdklog.WithResource(processResource)}
 	if config.LogExporter != nil {
-		exporter := &reportingLogExporter{next: config.LogExporter, reporter: reporter}
+		exporter := &reportingLogExporter{next: config.LogExporter, reporter: reporter, gate: gate}
 		logOptions = append(logOptions, sdklog.WithProcessor(sdklog.NewBatchProcessor(exporter,
 			sdklog.WithMaxQueueSize(TelemetryQueueSize), sdklog.WithExportMaxBatchSize(TelemetryBatchSize),
 			sdklog.WithExportInterval(config.BatchInterval), sdklog.WithExportTimeout(config.ExportTimeout),
@@ -188,7 +190,7 @@ func NewTelemetryRuntime(ctx context.Context, config TelemetryRuntimeConfig) (*T
 	loggerProvider := sdklog.NewLoggerProvider(logOptions...)
 	runtime := &TelemetryRuntime{
 		tracerProvider: tracerProvider, meterProvider: meterProvider, loggerProvider: loggerProvider,
-		reporter: reporter,
+		reporter: reporter, gate: gate,
 	}
 	runtime.logger = NewStructuredLogger(config.Stdout, loggerProvider, config.Redactor)
 	return runtime, nil
@@ -230,6 +232,13 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 		return errors.New("gateway: telemetry shutdown context is required")
 	}
 	runtime.shutdownOnce.Do(func() {
+		if err := ctx.Err(); err != nil {
+			runtime.gate.abort(err)
+		}
+		stopAbort := context.AfterFunc(ctx, func() {
+			runtime.gate.abort(ctx.Err())
+		})
+		defer stopAbort()
 		var shutdownErrors []error
 		for _, provider := range []struct {
 			signal string
@@ -249,6 +258,7 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 				shutdownErrors = append(shutdownErrors, err)
 			}
 		}
+		runtime.gate.close(context.Canceled)
 		runtime.shutdownErr = errors.Join(shutdownErrors...)
 	})
 	return runtime.shutdownErr
@@ -280,13 +290,70 @@ func (reporter *telemetryFailureReporter) report(signal, operation string) {
 	)
 }
 
+type exportGate struct {
+	mu     sync.Mutex
+	closed bool
+	cause  error
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	wg     sync.WaitGroup
+}
+
+func newExportGate() *exportGate {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return &exportGate{ctx: ctx, cancel: cancel}
+}
+
+func (gate *exportGate) run(ctx context.Context, fn func(context.Context) error) error {
+	gate.mu.Lock()
+	if gate.closed {
+		err := gate.cause
+		gate.mu.Unlock()
+		return err
+	}
+	gate.wg.Add(1)
+	gate.mu.Unlock()
+	defer gate.wg.Done()
+
+	merged, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(gate.ctx, func() {
+		cancel(context.Cause(gate.ctx))
+	})
+	defer func() {
+		stop()
+		cancel(nil)
+	}()
+	return fn(merged)
+}
+
+func (gate *exportGate) abort(cause error) {
+	if cause == nil {
+		cause = context.Canceled
+	}
+	gate.mu.Lock()
+	if !gate.closed {
+		gate.closed = true
+		gate.cause = cause
+		gate.cancel(cause)
+	}
+	gate.mu.Unlock()
+}
+
+func (gate *exportGate) close(cause error) {
+	gate.abort(cause)
+	gate.wg.Wait()
+}
+
 type reportingSpanExporter struct {
 	next     sdktrace.SpanExporter
 	reporter *telemetryFailureReporter
+	gate     *exportGate
 }
 
 func (exporter *reportingSpanExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
-	err := exporter.next.ExportSpans(ctx, spans)
+	err := exporter.gate.run(ctx, func(exportCtx context.Context) error {
+		return exporter.next.ExportSpans(exportCtx, spans)
+	})
 	if err != nil {
 		exporter.reporter.report("traces", "export")
 	}
@@ -304,10 +371,13 @@ func (exporter *reportingSpanExporter) Shutdown(ctx context.Context) error {
 type reportingLogExporter struct {
 	next     sdklog.Exporter
 	reporter *telemetryFailureReporter
+	gate     *exportGate
 }
 
 func (exporter *reportingLogExporter) Export(ctx context.Context, records []sdklog.Record) error {
-	err := exporter.next.Export(ctx, records)
+	err := exporter.gate.run(ctx, func(exportCtx context.Context) error {
+		return exporter.next.Export(exportCtx, records)
+	})
 	if err != nil {
 		exporter.reporter.report("logs", "export")
 	}
@@ -315,7 +385,7 @@ func (exporter *reportingLogExporter) Export(ctx context.Context, records []sdkl
 }
 
 func (exporter *reportingLogExporter) ForceFlush(ctx context.Context) error {
-	err := exporter.next.ForceFlush(ctx)
+	err := exporter.gate.run(ctx, exporter.next.ForceFlush)
 	if err != nil {
 		exporter.reporter.report("logs", "flush")
 	}
@@ -333,6 +403,7 @@ func (exporter *reportingLogExporter) Shutdown(ctx context.Context) error {
 type reportingMetricExporter struct {
 	next     sdkmetric.Exporter
 	reporter *telemetryFailureReporter
+	gate     *exportGate
 }
 
 func (exporter *reportingMetricExporter) Temporality(kind sdkmetric.InstrumentKind) metricdata.Temporality {
@@ -344,7 +415,9 @@ func (exporter *reportingMetricExporter) Aggregation(kind sdkmetric.InstrumentKi
 }
 
 func (exporter *reportingMetricExporter) Export(ctx context.Context, metrics *metricdata.ResourceMetrics) error {
-	err := exporter.next.Export(ctx, metrics)
+	err := exporter.gate.run(ctx, func(exportCtx context.Context) error {
+		return exporter.next.Export(exportCtx, metrics)
+	})
 	if err != nil {
 		exporter.reporter.report("metrics", "export")
 	}
@@ -352,7 +425,7 @@ func (exporter *reportingMetricExporter) Export(ctx context.Context, metrics *me
 }
 
 func (exporter *reportingMetricExporter) ForceFlush(ctx context.Context) error {
-	err := exporter.next.ForceFlush(ctx)
+	err := exporter.gate.run(ctx, exporter.next.ForceFlush)
 	if err != nil {
 		exporter.reporter.report("metrics", "flush")
 	}

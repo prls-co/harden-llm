@@ -588,13 +588,13 @@ runtime contract or the meaning of `make verify`.
 ### TEST-031: telemetry backend failure and bounded shutdown
 
 - Target: `internal/gateway/telemetry_failure_test.go`
-- Command: `go test ./internal/gateway/... -run TestTelemetryFailureIsolation -count=1`
-- Setup: failing/hanging OTLP exporter, fixed 2-second shutdown budget, fake provider.
+- Command: `go test ./internal/gateway/... -run '^TestTelemetry(FailureIsolation|ShutdownCancelsBlockedExportsWhenDeadlineExpires)$' -count=1`
+- Setup: failing/hanging OTLP exporter, fixed 2-second shutdown budget plus an explicit 80 ms shutdown-deadline expiry against a 5-second export timeout, fake provider.
 - Assertions:
   - Provider result is unchanged when Collector is unavailable.
   - Telemetry queues remain bounded and failure is reported safely to stderr/logging fallback.
-  - Gateway shutdown attempts flush and returns within the configured budget.
-  - No goroutine remains blocked after shutdown.
+  - Gateway shutdown attempts flush, cancels in-flight and queued SDK background exports when the caller deadline expires, and returns within the configured budget.
+  - No goroutine or exporter call remains blocked after shutdown.
 - Pass criteria: call succeeds, shutdown duration is at most 2 seconds plus 250 ms test margin, and leak check passes.
 - Expected runtime: 10 seconds.
 

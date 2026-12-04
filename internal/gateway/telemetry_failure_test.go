@@ -128,6 +128,69 @@ func TestTelemetryFailureIsolation(t *testing.T) {
 	}
 }
 
+func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T) {
+	traceState := newBlockingExportState("trace-secret")
+	metricState := newBlockingExportState("metric-secret")
+	logState := newBlockingExportState("log-secret")
+	var stdout, stderr bytes.Buffer
+	telemetryRuntime, err := NewTelemetryRuntime(context.Background(), TelemetryRuntimeConfig{
+		ServiceName: "harden-llm-gateway", Environment: "test", Release: "test",
+		Stdout: &stdout, Stderr: &stderr,
+		TraceExporter:  &blockingTraceExporter{state: traceState},
+		MetricExporter: &blockingMetricExporter{state: metricState},
+		LogExporter:    &blockingLogExporter{state: logState},
+		ExportInterval: 10 * time.Millisecond,
+		BatchInterval:  10 * time.Millisecond,
+		ExportTimeout:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	telemetryRuntime.Logger().InfoContext(ctx, "blocked-log")
+	_, span := telemetryRuntime.TracerProvider().Tracer("deadline-expiry").Start(ctx, "blocked-span")
+	span.End()
+	counter, err := telemetryRuntime.MeterProvider().Meter("deadline-expiry").Int64Counter("deadline_expiry.events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.Add(ctx, 1)
+
+	for name, state := range map[string]*blockingExportState{
+		"traces": traceState, "metrics": metricState, "logs": logState,
+	} {
+		select {
+		case <-state.started:
+		case <-time.After(time.Second):
+			t.Fatalf("%s exporter did not start", name)
+		}
+	}
+
+	tracer := telemetryRuntime.TracerProvider().Tracer("deadline-expiry")
+	for range TelemetryBatchSize * 2 {
+		_, queued := tracer.Start(ctx, "queued-span")
+		queued.End()
+		telemetryRuntime.Logger().Info("queued-log")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if err := telemetryRuntime.Shutdown(shutdownCtx); err == nil {
+		t.Fatal("expected shutdown deadline error")
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("shutdown ignored caller deadline: %v", elapsed)
+	}
+	for name, state := range map[string]*blockingExportState{
+		"traces": traceState, "metrics": metricState, "logs": logState,
+	} {
+		if active := state.active.Load(); active != 0 {
+			t.Fatalf("%s exporter retained %d blocked calls after shutdown deadline", name, active)
+		}
+	}
+}
+
 func failureIsolationProvider(context.Context) (string, error) {
 	return "stable-provider-result", nil
 }
