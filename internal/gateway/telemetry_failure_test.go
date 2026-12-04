@@ -256,6 +256,56 @@ func TestTelemetryShutdownCancelsBlockedExportsWhenDeadlineExpires(t *testing.T)
 			t.Fatalf("expected queued exports to succeed within budget: traces=%d logs=%d", traceState.succeeded.Load(), logState.succeeded.Load())
 		}
 	})
+
+	t.Run("starts all provider shutdowns concurrently when log shutdown blocks", func(t *testing.T) {
+		release := make(chan struct{})
+		close(release)
+		traceState := newBlockingExportState("trace-secret")
+		traceState.release = release
+		metricState := newBlockingExportState("metric-secret")
+		metricState.release = release
+		logState := newBlockingExportState("log-secret")
+		logState.release = release
+		logState.blockShutdown = true
+
+		var stderr bytes.Buffer
+		telemetryRuntime, err := NewTelemetryRuntime(context.Background(), TelemetryRuntimeConfig{
+			ServiceName: "harden-llm-gateway", Environment: "test", Release: "test",
+			Stderr:         &stderr,
+			TraceExporter:  &blockingTraceExporter{state: traceState},
+			MetricExporter: &blockingMetricExporter{state: metricState},
+			LogExporter:    &blockingLogExporter{state: logState},
+			ExportInterval: 10 * time.Millisecond,
+			BatchInterval:  10 * time.Millisecond,
+			ExportTimeout:  5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		telemetryRuntime.Logger().InfoContext(ctx, "flushed-log")
+		_, span := telemetryRuntime.TracerProvider().Tracer("concurrent-stop").Start(ctx, "flushed-span")
+		span.End()
+
+		shutdownCtx, cancel := context.WithTimeout(ctx, 120*time.Millisecond)
+		defer cancel()
+		shutdownErr := telemetryRuntime.Shutdown(shutdownCtx)
+		if !errors.Is(shutdownErr, context.DeadlineExceeded) {
+			t.Fatalf("expected log shutdown deadline error, got %v", shutdownErr)
+		}
+		for name, state := range map[string]*blockingExportState{
+			"metrics": metricState, "traces": traceState,
+		} {
+			select {
+			case <-state.shutdownDone:
+			default:
+				t.Fatalf("%s shutdown did not complete", name)
+			}
+			if !state.shutdownCtxLive.Load() {
+				t.Fatalf("%s shutdown received an already-expired context", name)
+			}
+		}
+	})
 }
 
 func failureIsolationProvider(context.Context) (string, error) {
@@ -263,17 +313,18 @@ func failureIsolationProvider(context.Context) (string, error) {
 }
 
 type blockingExportState struct {
-	secret        string
-	started       chan struct{}
-	start         sync.Once
-	release       <-chan struct{}
-	blockShutdown bool
-	shutdownDone  chan struct{}
-	shutdownOnce  sync.Once
-	calls         atomic.Int64
-	active        atomic.Int64
-	succeeded     atomic.Int64
-	maxBatch      atomic.Int64
+	secret          string
+	started         chan struct{}
+	start           sync.Once
+	release         <-chan struct{}
+	blockShutdown   bool
+	shutdownCtxLive atomic.Bool
+	shutdownDone    chan struct{}
+	shutdownOnce    sync.Once
+	calls           atomic.Int64
+	active          atomic.Int64
+	succeeded       atomic.Int64
+	maxBatch        atomic.Int64
 }
 
 func newBlockingExportState(secret string) *blockingExportState {
@@ -285,6 +336,7 @@ func newBlockingExportState(secret string) *blockingExportState {
 }
 
 func (state *blockingExportState) shutdown(ctx context.Context) error {
+	state.shutdownCtxLive.Store(ctx.Err() == nil)
 	state.active.Add(1)
 	defer func() {
 		state.active.Add(-1)

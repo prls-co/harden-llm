@@ -258,30 +258,23 @@ func (runtime *TelemetryRuntime) Shutdown(ctx context.Context) error {
 				shutdownErrors = append(shutdownErrors, err)
 			}
 		}
-		if flushCtx.Err() == nil {
-			for _, provider := range providers {
-				if err := provider.stop(teardownCtx); err != nil {
-					runtime.reporter.report(provider.signal, "shutdown")
-					shutdownErrors = append(shutdownErrors, err)
-				}
-			}
-		} else {
-			runtime.gate.abort(flushCtx.Err())
-			stopErrors := make([]error, len(providers))
-			var stopWG sync.WaitGroup
-			for i, provider := range providers {
-				stopWG.Add(1)
-				go func(index int, signal string, stop func(context.Context) error) {
-					defer stopWG.Done()
-					if err := stop(teardownCtx); err != nil {
-						runtime.reporter.report(signal, "shutdown")
-						stopErrors[index] = err
-					}
-				}(i, provider.signal, provider.stop)
-			}
-			stopWG.Wait()
-			shutdownErrors = append(shutdownErrors, stopErrors...)
+		if err := flushCtx.Err(); err != nil {
+			runtime.gate.abort(err)
 		}
+		stopErrors := make([]error, len(providers))
+		var stopWG sync.WaitGroup
+		for i, provider := range providers {
+			stopWG.Add(1)
+			go func(index int, signal string, stop func(context.Context) error) {
+				defer stopWG.Done()
+				if err := stop(teardownCtx); err != nil {
+					runtime.reporter.report(signal, "shutdown")
+					stopErrors[index] = err
+				}
+			}(i, provider.signal, provider.stop)
+		}
+		stopWG.Wait()
+		shutdownErrors = append(shutdownErrors, stopErrors...)
 		runtime.gate.close(context.Canceled)
 		runtime.shutdownErr = errors.Join(shutdownErrors...)
 	})
@@ -297,7 +290,10 @@ func validateOTLPEndpoint(value string) error {
 	return nil
 }
 
-type telemetryFailureReporter struct{ logger *slog.Logger }
+type telemetryFailureReporter struct {
+	mu     sync.Mutex
+	logger *slog.Logger
+}
 
 func newTelemetryFailureReporter(stderr io.Writer) *telemetryFailureReporter {
 	if stderr == nil {
@@ -309,6 +305,8 @@ func newTelemetryFailureReporter(stderr io.Writer) *telemetryFailureReporter {
 func (reporter *telemetryFailureReporter) Handle(error) { reporter.report("sdk", "callback") }
 
 func (reporter *telemetryFailureReporter) report(signal, operation string) {
+	reporter.mu.Lock()
+	defer reporter.mu.Unlock()
 	reporter.logger.ErrorContext(context.Background(), "telemetry delivery failed",
 		"signal", signal, "operation", operation,
 	)
