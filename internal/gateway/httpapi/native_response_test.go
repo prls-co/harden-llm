@@ -122,6 +122,19 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"{ \"n\": 1 }","output":[{"type":"reasoning","summary":"bad"}]}`
 		checkNativeAggregateRejected(t, structured, wire)
 	})
+	t.Run("malformed reasoning summary alongside assistant message", func(t *testing.T) {
+		const structured = `{"model":"fixture","input":"hello","text":{"format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"n":{"type":"integer"}},"required":["n"],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output":[{"type":"reasoning","summary":"bad"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{ \"n\": 1 }"}]}]}`
+		checkNativeAggregateRejected(t, structured, wire)
+	})
+	t.Run("malformed message item ID", func(t *testing.T) {
+		const wire = `{"status":"completed","output":[{"type":"message","id":7,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("malformed top-level response ID", func(t *testing.T) {
+		const wire = `{"id":123,"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
 	t.Run("explicit null summary text", func(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"reasoning","summary":[{"type":"extension","text":null}]}]}`
 		checkNativeAggregateRejected(t, body, wire)
@@ -162,6 +175,7 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		{"populated summary", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","vendor":"keep"}],"extension":"keep"}`}, false},
 		{"with extension", []string{reasoning, opaque}, false},
 		{"existing message", []string{reasoning, message}, true},
+		{"valid summary and extensions alongside existing message", []string{`{"type":"reasoning","summary":[{"type":"summary_text","text":"why","Type":42}],"Summary":99}`, `{"type":"future_item","content":[{"text":7}],"action":"vendor"}`, message}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := `{"status":"completed","output_text":"answer","output":[` + strings.Join(tc.items, ",") + "]}"

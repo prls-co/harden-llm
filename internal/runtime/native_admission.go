@@ -65,23 +65,65 @@ func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured b
 func responsesMetadataOnly(items []any) bool {
 	for _, raw := range items {
 		item := objectValue(raw)
-		kind := stringValue(item["type"])
-		switch kind {
-		case "message", "function_call", "web_search_call", "refusal":
-			return false
-		case "reasoning":
-			if !validReasoningSummary(item) {
-				return false
-			}
-		}
-		if strings.TrimSpace(kind) == "" || !stringsWhenPresent(item, "id", "role", "call_id", "name", "arguments") || !hasOptionalStrings(item, "status") {
+		if item == nil || !validResponsesOutputItem(item) {
 			return false
 		}
-		if content := item["content"]; content != nil && !objectArray(content) {
+		switch stringValue(item["type"]) {
+		case "", "message", "function_call", "web_search_call", "refusal":
 			return false
 		}
 	}
 	return len(items) > 0
+}
+
+func validResponsesEnvelopeFields(response map[string]any) bool {
+	if status, present := response["status"]; present && status != "completed" {
+		return false
+	}
+	if response["incomplete_details"] != nil || response["error"] != nil {
+		return false
+	}
+	if !stringsWhenPresent(response, "id", "model") {
+		return false
+	}
+	if object, present := response["object"]; present && object != "response" {
+		return false
+	}
+	if createdAt, present := response["created_at"]; present && !contractschema.IsInteger(createdAt) {
+		return false
+	}
+	if parallel, present := response["parallel_tool_calls"]; present && !isBool(parallel) {
+		return false
+	}
+	if usage, present := response["usage"]; present && usage != nil && objectValue(usage) == nil {
+		return false
+	}
+	return true
+}
+
+func validResponsesOutputItem(item map[string]any) bool {
+	if kind, present := item["type"]; present {
+		if strings.TrimSpace(stringValue(kind)) == "" {
+			return false
+		}
+	} else if !objectArray(item["content"]) {
+		return false
+	}
+	if item["type"] == "reasoning" && !validReasoningSummary(item) {
+		return false
+	}
+	if !stringsWhenPresent(item, "id", "role", "call_id", "name", "arguments") || !hasOptionalStrings(item, "status") {
+		return false
+	}
+	if content := item["content"]; content != nil && !objectArray(content) {
+		return false
+	}
+	return true
+}
+
+func isBool(value any) bool {
+	_, ok := value.(bool)
+	return ok
 }
 
 func objectArray(value any) bool {
@@ -126,8 +168,7 @@ func stringsWhenPresent(object map[string]any, keys ...string) bool {
 
 func prepareResponsesAdmission(result ProviderResult, structured bool) (extracted map[string]any, finalOnly, hasAggregate, acceptedEarly, ok bool) {
 	response := result.NativeResponse
-	status, statusPresent := response["status"]
-	if (statusPresent && status != "completed") || response["incomplete_details"] != nil || response["error"] != nil {
+	if !validResponsesEnvelopeFields(response) {
 		return nil, false, false, false, false
 	}
 	if aggregate, present := response["output_text"]; present {
@@ -137,12 +178,13 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 			return nil, false, false, false, false
 		}
 	}
-	items, present := response["output"]
+	itemsRaw, present := response["output"]
 	if !present {
 		return nil, false, hasAggregate, true, true
 	}
 	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
-	if len(arrayValue(items)) == 0 || ValidateResponsesAdmissionItems(response, finalOnly) != nil {
+	items, isArray := itemsRaw.([]any)
+	if !isArray || len(items) == 0 || ValidateResponsesAdmissionItems(response, finalOnly) != nil {
 		return nil, false, false, false, false
 	}
 	// The aggregate is checked separately. With multiple messages, the
@@ -153,9 +195,15 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 // ValidateResponsesAdmissionItems checks the original provider envelope before
 // pruning and the retained envelope when admitting a fresh or cached result.
 func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool) error {
+	if !validResponsesEnvelopeFields(response) {
+		return invalidNativeAnswer()
+	}
 	var hasAnswerItem, hasSearchCall bool
 	for _, raw := range arrayValue(response["output"]) {
 		item := objectValue(raw)
+		if item == nil || !validResponsesOutputItem(item) {
+			return invalidNativeAnswer()
+		}
 		switch item["type"] {
 		case "message", nil:
 			hasAnswerItem = true
@@ -164,6 +212,8 @@ func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool)
 			}
 		case "function_call":
 			hasAnswerItem = true
+		case "refusal":
+			return invalidNativeAnswer()
 		case "web_search_call":
 			hasSearchCall = true
 			continue

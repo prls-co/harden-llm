@@ -474,14 +474,12 @@ func (probe *countedRepairOutput) MarshalJSON() ([]byte, error) {
 func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 	t.Parallel()
 	encodingErr := errors.New("fixture encoding failure")
-	changedParse := &retry.ProviderError{Category: retry.CategoryParse}
-	terminal := &retry.ProviderError{Category: retry.CategoryOther}
 	for _, tc := range []struct {
 		name                                string
 		planned, schemaFailure, failMarshal bool
 		providerError                       error
-		onMarshal                           func()
-		onProviderFinish                    func()
+		deadlineDuringEncode                bool
+		mutateOnProviderFinish              bool
 		cancel                              bool
 		wantMarshals, wantDispatches        int
 	}{
@@ -490,22 +488,35 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 		{name: "non parse failure", planned: true, providerError: errors.New("fixture failure"), wantDispatches: 1},
 		{name: "schema rejected object", planned: true, schemaFailure: true, wantMarshals: 1, wantDispatches: 2},
 		{name: "partial object for provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse}, wantMarshals: 1, wantDispatches: 2},
-		{name: "provider deadline during encoding", planned: true, providerError: changedParse, onMarshal: func() { changedParse.Err = context.DeadlineExceeded }, wantMarshals: 1, wantDispatches: 1},
-		{name: "provider observer cannot initiate repair", planned: true, providerError: terminal, onProviderFinish: func() { terminal.Category = retry.CategoryParse }, wantDispatches: 1},
+		{name: "provider deadline during encoding", planned: true, deadlineDuringEncode: true, wantMarshals: 1, wantDispatches: 1},
+		{name: "provider observer cannot initiate repair", planned: true, mutateOnProviderFinish: true, wantDispatches: 1},
 		{name: "required encoder fails", planned: true, schemaFailure: true, failMarshal: true, wantMarshals: 1, wantDispatches: 1},
 		{name: "canceled provider parse", planned: true, providerError: &retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, cancel: true, wantDispatches: 1},
 		{name: "uncertain provider parse", planned: true, providerError: uncertainEffectError{&retry.ProviderError{Category: retry.CategoryParse, RawResponse: "broken"}, true}, wantDispatches: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			probe := &countedRepairOutput{onMarshal: tc.onMarshal}
+			attemptErr := tc.providerError
+			probe := &countedRepairOutput{}
+			if tc.deadlineDuringEncode {
+				changedParse := &retry.ProviderError{Category: retry.CategoryParse}
+				attemptErr = changedParse
+				probe.onMarshal = func() { changedParse.Err = context.DeadlineExceeded }
+			}
+			var onProviderFinish func()
+			if tc.mutateOnProviderFinish {
+				terminal := &retry.ProviderError{Category: retry.CategoryOther}
+				attemptErr = terminal
+				onProviderFinish = func() { terminal.Category = retry.CategoryParse }
+			}
 			if tc.failMarshal {
 				probe.err = errors.Join(encodingErr, &retry.ProviderError{Category: retry.CategoryParse})
 			}
 			ledger := fixtureLedger(7, 3, accounting.ExactCost(0.25, "reported"))
 			steps := []scriptedAttempt{
-				{result: ProviderResult{ProviderDispatched: true, Accounting: ledger, Output: map[string]any{"ok": !tc.schemaFailure, "probe": probe}}, err: tc.providerError},
+				{result: ProviderResult{ProviderDispatched: true, Accounting: ledger, Output: map[string]any{"ok": !tc.schemaFailure, "probe": probe}}, err: attemptErr},
 				{result: ProviderResult{ProviderDispatched: true, Accounting: ledger, Output: map[string]any{"ok": true}}},
 			}
 			executor := newScriptedExecutor(t, "v1", steps...)
@@ -513,7 +524,7 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 				executor.beforeExecute = cancel
 			}
 			call := decisionCall()
-			observer := &attemptOutcomeObserver{onProviderFinish: tc.onProviderFinish}
+			observer := &attemptOutcomeObserver{onProviderFinish: onProviderFinish}
 			call.Observer = observer
 			policy := retry.Policy{MaxAttempts: 2, RetryOn: []retry.Category{}}
 			if tc.planned {
@@ -525,13 +536,13 @@ func TestRepairEncodingFollowsTheAttemptOutcome(t *testing.T) {
 				record.ParseFailureEvidence.Attempt != 0 || record.Accounting.Provider.Usage.TotalTokens() != int64(10*tc.wantDispatches) {
 				t.Fatalf("marshals=%d dispatches=%d attempts=%d raw=%t tokens=%d err=%v", probe.count, executor.executes, len(record.Attempts), record.ParseFailureEvidence.Attempt != 0, record.Accounting.Provider.Usage.TotalTokens(), err)
 			}
-			if probe.onMarshal != nil {
+			if tc.deadlineDuringEncode {
 				if !errors.Is(err, context.DeadlineExceeded) || record.Attempts[0].Category != retry.CategoryTimeout || record.Attempts[0].Retryable ||
 					record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost || ctx.Err() != nil {
 					t.Fatalf("err=%v attempt=%+v cost=%+v writes=%d", err, record.Attempts[0], record.Accounting.Provider.Cost, cache.writes)
 				}
 			}
-			if tc.onProviderFinish != nil && (err == nil || record.Attempts[0].Category != retry.CategoryOther || record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost) {
+			if tc.mutateOnProviderFinish && (err == nil || record.Attempts[0].Category != retry.CategoryOther || record.Output != nil || cache.writes != 0 || record.Accounting.Provider.Cost != ledger.Cost) {
 				t.Fatalf("observer changed terminal attempt: err=%v attempt=%+v writes=%d", err, record.Attempts[0], cache.writes)
 			}
 			if tc.failMarshal {

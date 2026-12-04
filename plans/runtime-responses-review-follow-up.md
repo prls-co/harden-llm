@@ -535,7 +535,9 @@ jq -e --arg sha "$candidate" --arg branch "$branch" --argjson n "$attempt" '
   and (.event == "push" or .event == "workflow_dispatch")' <<< "$attempt_json"
 fast_job=$(gh api "$attempt_api/jobs" | jq -er '.jobs[] | select(.name == "fast T0-T2" and .conclusion == "success") | .html_url')
 artifact_dir=$(mktemp -d)
+printf 'Downloaded hosted report directory %s\n' "$artifact_dir"
 gh run download "$run_id" --dir "$artifact_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
+# Remove $artifact_dir after recording its SHA-256 and timings in final-receipt.json.
 ```
 
 Write the final receipt to `tmp/test-feedback/runtime-closeout/final-receipt.json` using the following observations.

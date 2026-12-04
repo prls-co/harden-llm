@@ -251,6 +251,7 @@ declare -F public_contract ordinary_contract search_contract history_probe opera
 EVAL-004 verifies the current feature tip. After both gates pass, the publisher attaches their receipt to the exact tested commit. Until this note exists and the checks below pass, qualification is pending. A documentation-only push can skip CI. If there is no exact-source run, dispatch the fast workflow as specified in §9 of `plans/runtime-responses-review-follow-up.md`. Pull-request CI may check out a synthetic merge commit and has a separate check result. The historical receipt can be read with `git notes --ref=hllm-runtime-closeout show 81e4924`.
 
 ```bash
+(
 set -euo pipefail
 candidate=$(git rev-parse HEAD)
 branch=fix/runtime-responses-closeout
@@ -291,6 +292,7 @@ local_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "local")' <<<
 hosted_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "github-actions")' <<< "$receipt")
 local_report=${HLLM_LOCAL_REPORT:-$(jq -er '.path' <<< "$local_entry")}
 evidence_dir=$(mktemp -d)
+trap 'rm -rf "$evidence_dir"' EXIT
 gh run download "$run_id" --dir "$evidence_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
 hosted_report="$evidence_dir/$(basename "$(jq -er '.path' <<< "$hosted_entry")")"
 manifest_digest=$(sha256sum test/test-tiers.json | cut -d' ' -f1)
@@ -318,6 +320,7 @@ for entry in "$local_entry" "$hosted_entry"; do
 done
 git diff HEAD --name-status
 git status --short --branch
+)
 ```
 
 Each raw report records the Git revision at the test root. Qualification requires a clean root at startup and the same clean revision when execution ends. Dirty checkouts, unversioned trees and nested archives retain diagnostic reports. The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
@@ -340,7 +343,7 @@ Each raw report records the Git revision at the test root. Qualification require
 
 ## 11. Execution log template
 
-Use one row per phase and candidate. For a single observation record the count and `n=1`. SD and 95% CI require repeated independent observations.
+Use one row per phase and candidate. For a single observation record the count and `n=1`. SD and 95% CI require repeated independent observations. The tracked rows below remain `Pending` so publishing the exact-SHA receipt in `refs/notes/hllm-runtime-closeout` (verified by §9 `EVAL-004`) does not modify `HEAD`.
 
 | Phase | Phase status (Pending/Done) | Completed steps | Counts, mean ± SD, 95% CI | Issues/resolutions | Failed attempts | Deviations | Lessons learned | ADR updates | SHA/evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -357,6 +360,8 @@ The shared build adds one task to the ten measured above. All five fast Go test 
 At the integration checkpoint, four focused packages, both race packages, all 42 controller cases and all nine historical reads passed locally. The first fast run passed 10 of 11 tasks. The runner contract task reported 70 of 72 cases passing. The bounded report omitted the two failure names. A diagnostic execution with complete TAP output passed 72 of 72 in 190.482 s, outside the fast task's 180 s budget. It is diagnostic evidence only. For the integrated candidate, use §9 to determine P02 status. A missing receipt or a failed check leaves P02 pending. The failed and diagnostic logs are retained in `tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/` on the reference host.
 
 RoboRev job 109 identified an incorrect traceability marker in the incoming quota-clock fixture. Job 110 identified two stale ten-task expectations in the executable follow-up plan. Commit `8675eee` corrected both findings. The rejection and unconfirmed quota cases passed with the original clock and assertions, and job 111 passed the correction.
+
+PR #193 review found that OpenAPI item, reasoning-summary and top-level envelope field checks in `native_admission.go` ran only when `output.Empty` was true, allowing malformed metadata or wrong-typed envelope/item IDs to pass admission and enter the cache when accompanied by an answer-bearing item. Shared `Responses` envelope and item validation now runs across all items and top-level fields on both fresh normalization and cache replay, and `TestRepairEncodingFollowsTheAttemptOutcome` allocates mutable `ProviderError` fixtures per subtest.
 
 ## 12. Appendix: ADR index
 
