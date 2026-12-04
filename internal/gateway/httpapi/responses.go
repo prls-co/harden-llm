@@ -273,6 +273,7 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 		}
 		response["output"] = output
 	}
+	delete(response, "harden")
 	if diagnostics {
 		extension := hardenExtension(result)
 		if err := validateHardenSize(extension); err != nil {

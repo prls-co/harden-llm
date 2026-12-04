@@ -147,6 +147,67 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "]}"
 		checkNativeAggregateRejected(t, body, wire)
 	})
+	t.Run("unsolicited search with typeless null content", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + unsolicited + `,{"role":"assistant","content":null}]}`
+		checkNativeAggregateRejected(t, body, wire)
+	})
+	t.Run("null aggregate with valid assistant message", func(t *testing.T) {
+		const structuredWire = `{"status":"completed","output_text":null,"output":[{"type":"message","id":"msg_original","role":"assistant","content":[{"type":"output_text","text":"{}"}]}]}`
+		gate, _, cache, calls := searchGateway(t, "responses", []byte(structuredWire))
+		srv := httptest.NewTLSServer(gate.Handler())
+		t.Cleanup(srv.Close)
+		hc, err := httpclient.New(httpclient.Config{BaseURL: srv.URL, APIKey: proxyTestToken, HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := httpclient.ResponsesInput{
+			Model:  "fixture",
+			Input:  []httpclient.ResponseMessage{{Role: "user", Content: "hello"}},
+			Text:   httpclient.ResponseText{Format: httpclient.ResponseFormat{Type: "json_schema", Name: "empty", Schema: json.RawMessage(`{"type":"object","properties":{},"required":[],"additionalProperties":false}`), Strict: true}},
+			Harden: httpclient.ResponseControls{Cache: hardenllm.CacheModeCache},
+		}
+		for i := 0; i < 2; i++ {
+			got, err := hc.Responses(t.Context(), in)
+			if err != nil || got.OutputText != "{}" {
+				t.Fatalf("attempt %d: got=%+v err=%v", i, got, err)
+			}
+		}
+		if calls.Load() != 1 || cache.writes != 1 {
+			t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
+		}
+	})
+	t.Run("null status on assistant message", func(t *testing.T) {
+		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"message","id":"msg_original","status":null,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkResponsesReplay(t, body, wire, "answer", "answer")
+	})
+	t.Run("native search typeless preliminary null content", func(t *testing.T) {
+		const searchReq = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"harden":{"cache":"cache"}}`
+		const wire = `{"status":"completed","output":[{"role":"assistant","content":null},{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q"}},{"type":"message","id":"msg_final","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}]}`
+		checkResponsesReplay(t, searchReq, wire, "answer", "answer")
+	})
+	t.Run("cached record with malformed harden field rejected", func(t *testing.T) {
+		wire := `{"status":"completed","output_text":"answer","output":[` + message + "]}"
+		gate, client, cache, calls := searchGateway(t, "responses", []byte(wire))
+		fresh, err := client.Call(t.Context(), publicResponsesRequest(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := cache.records[fresh.Cache.OperationHash]
+		var stored map[string]any
+		if err := json.Unmarshal(row.ProviderResult, &stored); err != nil {
+			t.Fatal(err)
+		}
+		stored["nativeResponse"].(map[string]any)["harden"] = "spoof"
+		row.ProviderResult, err = json.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache.records[fresh.Cache.OperationHash] = row
+		w := postOrdinary(gate, "/v1/responses", body)
+		if w.Code != http.StatusBadGateway || calls.Load() != 1 || cache.writes != 1 {
+			t.Fatalf("HTTP=%d calls=%d writes=%d body=%s", w.Code, calls.Load(), cache.writes, w.Body)
+		}
+	})
 	t.Run("unsolicited search with a message", func(t *testing.T) {
 		wire := `{"status":"completed","output_text":"answer","output":[` + reasoning + "," + unsolicited + "," + message + "]}"
 		fresh, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")

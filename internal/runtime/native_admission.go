@@ -35,6 +35,9 @@ func nativeAnswerMatches(result ProviderResult, rawProtocol string, structured b
 		return false
 	}
 	response := result.NativeResponse
+	if _, present := response["harden"]; present {
+		return false
+	}
 	var finalOnly, hasAggregate bool
 	if protocol == ProtocolOpenAIResponses {
 		var acceptedEarly bool
@@ -102,11 +105,7 @@ func validResponsesEnvelopeFields(response map[string]any) bool {
 }
 
 func validResponsesOutputItem(item map[string]any) bool {
-	if kind, present := item["type"]; present {
-		if strings.TrimSpace(stringValue(kind)) == "" {
-			return false
-		}
-	} else if !objectArray(item["content"]) {
+	if kind, present := item["type"]; present && strings.TrimSpace(stringValue(kind)) == "" {
 		return false
 	}
 	if item["type"] == "reasoning" && !validReasoningSummary(item) {
@@ -171,15 +170,23 @@ func prepareResponsesAdmission(result ProviderResult, structured bool) (extracte
 	if !validResponsesEnvelopeFields(response) {
 		return nil, false, false, false, false
 	}
+	nullAggregate := false
 	if aggregate, present := response["output_text"]; present {
-		text, isStr := aggregate.(string)
-		hasAggregate = strings.TrimSpace(text) != ""
-		if !isStr || !matchesNativeText(result.Output, text, structured) {
-			return nil, false, false, false, false
+		if aggregate == nil {
+			nullAggregate = true
+		} else {
+			text, isStr := aggregate.(string)
+			hasAggregate = strings.TrimSpace(text) != ""
+			if !isStr || !matchesNativeText(result.Output, text, structured) {
+				return nil, false, false, false, false
+			}
 		}
 	}
 	itemsRaw, present := response["output"]
 	if !present {
+		if nullAggregate {
+			return nil, false, false, false, false
+		}
 		return nil, false, hasAggregate, true, true
 	}
 	finalOnly = result.Search != nil && result.Search.Mode == SearchModeNative
@@ -205,8 +212,15 @@ func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool)
 			return invalidNativeAnswer()
 		}
 		switch item["type"] {
-		case "message", nil:
+		case "message":
 			hasAnswerItem = true
+			if role, present := item["role"]; present && role != "assistant" {
+				return invalidNativeAnswer()
+			}
+		case nil:
+			if hasAnswerContent(item) {
+				hasAnswerItem = true
+			}
 			if role, present := item["role"]; present && role != "assistant" {
 				return invalidNativeAnswer()
 			}
@@ -220,7 +234,7 @@ func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool)
 		default:
 			continue
 		}
-		if status, present := item["status"]; present && status != "completed" {
+		if status := item["status"]; status != nil && status != "completed" {
 			return invalidNativeAnswer()
 		}
 	}
@@ -230,6 +244,22 @@ func ValidateResponsesAdmissionItems(response map[string]any, nativeSearch bool)
 		return invalidNativeAnswer()
 	}
 	return nil
+}
+
+func hasAnswerContent(item map[string]any) bool {
+	for _, rawPart := range arrayValue(item["content"]) {
+		part := objectValue(rawPart)
+		if part == nil || !IsResponseTextPart(part) {
+			continue
+		}
+		if text, ok := ResponsePartText(part); ok && strings.TrimSpace(text) != "" {
+			return true
+		}
+		if part["parsed"] != nil || part["json"] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func validChatAdmissionEnvelope(response map[string]any) bool {

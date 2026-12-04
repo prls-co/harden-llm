@@ -113,9 +113,17 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 		{name: "parsed value contradicts explicitly empty display", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"type": "output_text", "text": "", "parsed": structured}}}}}, reject: true},
 		{name: "trailing refusal after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}, map[string]any{"type": "refusal"}}}}}, reject: true},
 		{name: "trailing malformed function after parsed", output: structured, structured: true, native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"parsed": structured}}}, map[string]any{"type": "function_call"}}}, reject: true},
-		{name: "typeless empty item alongside message", output: "answer", native: map[string]any{"output": []any{map[string]any{}, message("answer", "")}}, reject: true},
-		{name: "typeless empty item alongside unsolicited search call", output: "answer", native: map[string]any{"output_text": "answer", "output": []any{map[string]any{"type": "web_search_call", "status": "completed"}, map[string]any{}}}, reject: true},
+		{name: "null aggregate with assistant message", output: "answer", native: map[string]any{"output_text": nil, "output": []any{message("answer", "")}}},
+		{name: "null aggregate with tool call", output: AssistantOutput{ToolCalls: []AssistantToolCall{tool}}, native: map[string]any{"output_text": nil, "output": []any{toolItem(tool.Function.Arguments)}}},
+		{name: "null aggregate without items", output: "answer", native: map[string]any{"output_text": nil}, reject: true},
+		{name: "null aggregate with reasoning-only items", output: "answer", native: map[string]any{"output_text": nil, "output": []any{map[string]any{"type": "reasoning", "summary": []any{}}}}, reject: true},
+		{name: "non-string aggregate", output: "answer", native: map[string]any{"output_text": 7, "output": []any{message("answer", "")}}, reject: true},
+		{name: "null status on assistant message", output: "answer", native: map[string]any{"output": []any{map[string]any{"type": "message", "status": nil, "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "answer"}}}}}},
+		{name: "null status on function call", output: AssistantOutput{ToolCalls: []AssistantToolCall{tool}}, native: map[string]any{"output": []any{map[string]any{"type": "function_call", "status": nil, "id": tool.ItemID, "call_id": tool.ID, "name": tool.Function.Name, "arguments": tool.Function.Arguments}}}},
+		{name: "typeless null-content item alongside message", output: "answer", native: map[string]any{"output": []any{map[string]any{"role": "assistant", "content": nil}, message("answer", "")}}},
 		{name: "typeless content-bearing message item", output: "answer", native: map[string]any{"output": []any{map[string]any{"content": []any{map[string]any{"text": "answer"}}}}}},
+		{name: "reserved harden field in retained responses envelope", output: "answer", native: map[string]any{"harden": "spoof", "output": []any{message("answer", "")}}, reject: true},
+		{name: "reserved harden field in retained chat envelope", output: "answer", protocol: ProtocolOpenAIChatCompletions, native: map[string]any{"harden": "spoof", "choices": []any{map[string]any{"message": map[string]any{"content": "answer"}}}}, reject: true},
 		{name: "sparse alias and extension", output: "answer", native: map[string]any{
 			"model": "upstream-model", "extension": map[string]any{"n": json.Number("9007199254740993")},
 		}},
@@ -195,6 +203,12 @@ func TestNativeAnswerAdmissionPreservesDeliveryContracts(t *testing.T) {
 	}
 	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"type": "web_search_call", "status": "completed"}, map[string]any{}}}, false); err == nil {
 		t.Fatal("ValidateResponsesAdmissionItems accepted a typeless non-content item alongside an unsolicited search call")
+	}
+	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"type": "web_search_call", "status": "completed"}, map[string]any{"role": "assistant", "content": []any{}}}}, false); err == nil {
+		t.Fatal("ValidateResponsesAdmissionItems accepted a typeless empty-content item alongside an unsolicited search call")
+	}
+	if err := ValidateResponsesAdmissionItems(map[string]any{"output_text": "answer", "output": []any{map[string]any{"role": "assistant", "content": nil}, map[string]any{"type": "web_search_call", "status": "completed"}, message("answer", "final_answer")}}, true); err != nil {
+		t.Fatalf("ValidateResponsesAdmissionItems rejected typeless preliminary item in native search: %v", err)
 	}
 }
 
