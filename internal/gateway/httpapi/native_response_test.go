@@ -177,15 +177,43 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		}
 		const structuredReq = `{"model":"fixture","input":[{"role":"user","content":"hello"}],"text":{"format":{"type":"json_schema","name":"empty","strict":true,"schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
 		rawJSON := postOrdinary(gate, "/v1/responses", structuredReq)
+		var bufferedFields map[string]json.RawMessage
+		if rawJSON.Code != http.StatusOK || json.Unmarshal(rawJSON.Body.Bytes(), &bufferedFields) != nil || string(bufferedFields["output_text"]) != "null" {
+			t.Fatalf("expected explicit null output_text in buffered JSON: status=%d body=%s", rawJSON.Code, rawJSON.Body)
+		}
 		rawSSE := postOrdinary(gate, "/v1/responses", strings.TrimSuffix(structuredReq, "}")+`,"stream":true}`)
-		if !bytes.Contains(rawJSON.Body.Bytes(), []byte(`"output_text":null`)) || !bytes.Contains(rawSSE.Body.Bytes(), []byte(`"output_text":null`)) {
-			t.Fatalf("expected explicit null output_text in JSON and SSE: json=%s sse=%s", rawJSON.Body, rawSSE.Body)
+		if rawSSE.Code != http.StatusOK || !strings.HasPrefix(rawSSE.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("expected SSE stream: status=%d content-type=%q", rawSSE.Code, rawSSE.Header().Get("Content-Type"))
+		}
+		completedCount := 0
+		for line := range strings.SplitSeq(rawSSE.Body.String(), "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			var event struct {
+				Type     string                     `json:"type"`
+				Response map[string]json.RawMessage `json:"response"`
+			}
+			if err := json.Unmarshal([]byte(data), &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type == "response.completed" {
+				completedCount++
+				if string(event.Response["output_text"]) != "null" {
+					t.Fatalf("expected explicit null output_text in response.completed: %s", data)
+				}
+			}
+		}
+		if completedCount != 1 {
+			t.Fatalf("completedCount=%d body=%s", completedCount, rawSSE.Body)
 		}
 	})
 	t.Run("null status on assistant message", func(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"message","id":"msg_original","status":null,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
 		_, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
-		if len(buffered.Items) != 1 || !bytes.Contains(buffered.Items[0], []byte(`"status":null`)) {
+		var itemFields map[string]json.RawMessage
+		if len(buffered.Items) != 1 || json.Unmarshal(buffered.Items[0], &itemFields) != nil || string(itemFields["status"]) != "null" {
 			t.Fatalf("expected explicit null item status in delivered output: %s", buffered.Items)
 		}
 	})
