@@ -248,7 +248,7 @@ source <(awk '/^<!-- closeout-commands -->$/ {getline; active=1; next} active &&
 declare -F public_contract ordinary_contract search_contract history_probe operator_contract check_gate_status final_gate
 ```
 
-EVAL-004 verifies the current feature tip. The published note binds its exact-source workflow run to both validated runner reports. Pull-request CI may check out a synthetic merge commit and has a separate check result. The historical receipt can be read with `git notes --ref=hllm-runtime-closeout show 81e4924`.
+EVAL-004 verifies the current feature tip. After both gates pass, the publisher attaches their receipt to the exact tested commit. Until this note exists and the checks below pass, qualification is pending. A documentation-only push can skip CI. If there is no exact-source run, dispatch the fast workflow as specified in §9 of `plans/runtime-responses-review-follow-up.md`. Pull-request CI may check out a synthetic merge commit and has a separate check result. The historical receipt can be read with `git notes --ref=hllm-runtime-closeout show 81e4924`.
 
 ```bash
 set -euo pipefail
@@ -264,7 +264,7 @@ jq -e --arg sha "$candidate" '
   and .roborev.head == $sha and .roborev.verdict == "pass" and .roborev.findings == 0
   and .controllerTests == 42 and .worktree == "clean"
   and .format == "pass" and .lint == "pass" and .diffCheck == "pass"
-  and (.localAndHostedReports | length == 2)
+  and ([.localAndHostedReports[].source] | sort == ["github-actions","local"])
   and all(.localAndHostedReports[]; .accepted and .seed == 104729
     and (.tasks | has("go-build") and length == 11))
   and (.localAndHostedReports | map(.manifestSha256) | unique | length == 1)' <<< "$receipt"
@@ -273,9 +273,37 @@ gh run view "$run_id" --json headSha,conclusion,jobs |
   jq -e --arg sha "$candidate" '.headSha == $sha and .conclusion == "success" and
     any(.jobs[]; .name == "fast T0-T2" and .conclusion == "success")'
 gh run view "$run_id" --json jobs --jq '.jobs[] | select(.name == "fast T0-T2") | .url'
+local_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "local")' <<< "$receipt")
+hosted_entry=$(jq -ce '.localAndHostedReports[] | select(.source == "github-actions")' <<< "$receipt")
+local_report=${HLLM_LOCAL_REPORT:-$(jq -er '.path' <<< "$local_entry")}
+attempt=$(gh run view "$run_id" --json attempt --jq .attempt)
+evidence_dir=$(mktemp -d)
+gh run download "$run_id" --dir "$evidence_dir" --name "harden-llm-runner-reports-${run_id}-${attempt}-fast"
+hosted_report="$evidence_dir/$(basename "$(jq -er '.path' <<< "$hosted_entry")")"
+manifest_digest=$(sha256sum test/test-tiers.json | cut -d' ' -f1)
+local_digest=$(sha256sum "$local_report" | cut -d' ' -f1)
+hosted_digest=$(sha256sum "$hosted_report" | cut -d' ' -f1)
+test "$local_digest" != "$hosted_digest"
+test "$local_digest" = "$(jq -er '.sha256' <<< "$local_entry")"
+test "$hosted_digest" = "$(jq -er '.sha256' <<< "$hosted_entry")"
+expected_tasks=$(node --input-type=module -e '
+  import {readFileSync} from "node:fs";
+  import {selectTasks} from "./scripts/run-test-tier.mjs";
+  const manifest = JSON.parse(readFileSync("test/test-tiers.json", "utf8"));
+  console.log(JSON.stringify(selectTasks(manifest, "fast").map(task => task.id).sort()));')
+for report in "$local_report" "$hosted_report"; do
+  jq -e --arg digest "$manifest_digest" --argjson tasks "$expected_tasks" '
+    .accepted and .selector == "fast" and .seed == 104729
+    and .manifestSHA256 == $digest and (.cleanupErrors | length == 0)
+    and .firstFailure == null and .preflightFailure == null
+    and ([.results[].taskId] | sort == $tasks)
+    and all(.results[]; .status == 0 and (.timedOut | not) and .cleanupError == null)' "$report"
+done
 git diff HEAD --name-status
 git status --short --branch
 ```
+
+The local report path is relative to the reference checkout. For a fresh checkout, copy the recorded report and set `HLLM_LOCAL_REPORT` to its path. GitHub retains the hosted artifact for 14 days. After expiry the note preserves the digests and result summary. A missing raw report leaves independent byte verification unavailable.
 
 ## 10. Requirements Traceability Matrix
 
@@ -303,13 +331,13 @@ Use one row per phase and candidate. For a single observation record the count a
 | P01 | Pending | | | | | | | | |
 | P02 | Pending | | | | | | | | |
 
-Executed 2026-12-03 at `81e4924`. All six steps passed. The fresh local gate passed four focused Go packages, both race packages, format, vet and 10/10 fast tasks. The fast task span was 259.982 s (n=1). All 42 controller cases passed. All nine reader cells matched their writer digests with zero calls and writes. The three focused Node selections passed 7/7, 5/5 and 1/1. The historical replay reproduced the CLI assertion, both frontend ordering failures and the 30-versus-65 ms benchmark discrepancy.
+The pre-integration procedure passed on 2026-12-03 at `81e4924`. Its ten-task result predates the integration requirements in P02. The fresh local gate passed four focused Go packages, both race packages, format, vet and 10/10 fast tasks. The fast task span was 259.982 s (n=1). All 42 controller cases passed. All nine reader cells matched their writer digests with zero calls and writes. The three focused Node selections passed 7/7, 5/5 and 1/1. The historical replay reproduced the CLI assertion, both frontend ordering failures and the 30-versus-65 ms benchmark discrepancy.
 
 Local evidence is in `tmp/test-feedback/runtime-closeout/recheck-Z1JKqLC0/current.log` and `tmp/test-feedback/runner-1796315256020-403170-8f204ed24bae7e82.json`. The existing hosted report passed 10/10 at the same SHA. Both archived report digests matched the published note. This was the pre-integration feature branch. Hosted fast job <https://github.com/prls-co/harden-llm/actions/runs/46967339605/job/143771990790>.
 
 The shared build adds one task to the ten measured above. All five fast Go test lanes depend on `go-build`. When the whole fast suite runs, parity, API and observability also wait for `go-unit`, and runner contracts wait for both selected frontend builds. A focused fast Go test lane selects exactly `go-build` and itself. The Go policy failed for all three unresolved lanes, and the scheduler test reproduced the missing ordering with the build-only resolution. Both focused gates passed after combining the rules. The historical regression replay uses the scheduler fixture that predates the shared build.
 
-At the integration checkpoint, four focused packages, both race packages, all 42 controller cases and all nine historical reads passed locally. The first fast run passed 10 of 11 tasks. The runner contract task reported 70 of 72 cases passing. The bounded report omitted the two failure names. A diagnostic execution with complete TAP output passed 72 of 72 in 190.482 s, outside the fast task's 180 s budget. It is diagnostic evidence only. The final feature-tip receipt in §9 records the independently qualified result. The failed and diagnostic logs are retained in `tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/` on the reference host.
+At the integration checkpoint, four focused packages, both race packages, all 42 controller cases and all nine historical reads passed locally. The first fast run passed 10 of 11 tasks. The runner contract task reported 70 of 72 cases passing. The bounded report omitted the two failure names. A diagnostic execution with complete TAP output passed 72 of 72 in 190.482 s, outside the fast task's 180 s budget. It is diagnostic evidence only. For the integrated candidate, use §9 to determine P02 status. A missing receipt or a failed check leaves P02 pending. The failed and diagnostic logs are retained in `tmp/test-feedback/runtime-closeout/dev-integration-BjubEjHh/` on the reference host.
 
 RoboRev job 109 identified an incorrect traceability marker in the incoming quota-clock fixture. Job 110 identified two stale ten-task expectations in the executable follow-up plan. Commit `8675eee` corrected both findings. The rejection and unconfirmed quota cases passed with the original clock and assertions, and job 111 passed the correction.
 
