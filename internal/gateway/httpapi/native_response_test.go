@@ -175,10 +175,19 @@ func TestOpenAIContractReasoningOnlyAggregate(t *testing.T) {
 		if calls.Load() != 1 || cache.writes != 1 {
 			t.Fatalf("calls=%d writes=%d", calls.Load(), cache.writes)
 		}
+		const structuredReq = `{"model":"fixture","input":[{"role":"user","content":"hello"}],"text":{"format":{"type":"json_schema","name":"empty","strict":true,"schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}}},"harden":{"cache":"cache"}}`
+		rawJSON := postOrdinary(gate, "/v1/responses", structuredReq)
+		rawSSE := postOrdinary(gate, "/v1/responses", strings.TrimSuffix(structuredReq, "}")+`,"stream":true}`)
+		if !bytes.Contains(rawJSON.Body.Bytes(), []byte(`"output_text":null`)) || !bytes.Contains(rawSSE.Body.Bytes(), []byte(`"output_text":null`)) {
+			t.Fatalf("expected explicit null output_text in JSON and SSE: json=%s sse=%s", rawJSON.Body, rawSSE.Body)
+		}
 	})
 	t.Run("null status on assistant message", func(t *testing.T) {
 		const wire = `{"status":"completed","output_text":"answer","output":[{"type":"message","id":"msg_original","status":null,"role":"assistant","content":[{"type":"output_text","text":"answer"}]}]}`
-		checkResponsesReplay(t, body, wire, "answer", "answer")
+		_, buffered := checkResponsesReplay(t, body, wire, "answer", "answer")
+		if len(buffered.Items) != 1 || !bytes.Contains(buffered.Items[0], []byte(`"status":null`)) {
+			t.Fatalf("expected explicit null item status in delivered output: %s", buffered.Items)
+		}
 	})
 	t.Run("native search typeless preliminary null content", func(t *testing.T) {
 		const searchReq = `{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"harden":{"cache":"cache"}}`
