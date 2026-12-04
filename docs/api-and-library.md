@@ -91,7 +91,7 @@ setting. The existing generic cache expiration still applies.
 The November 11 release added reference search fields and required strict
 `httpclient` decoders to upgrade with that schema. The
 [client audit](../plans/evidence/harden-llm/web-search-parity/2026-11-11-main-client-closeout.md)
-records those deployments. Versions `v0.2.0` and `v0.2.1` use the same OpenAPI
+records those deployments. Versions `v0.2.0` through `v0.2.2` use the same OpenAPI
 schema. Ordinary API callers continue to select their own model.
 
 ## Optional hardening fields
@@ -132,7 +132,7 @@ when the caller needs one of these controls:
 ```
 
 `harden.cache` accepts `off`, `cache`, or `refresh`; the default is `off`.
-On matching ordinary Responses and Chat Completions routes the admitted provider body supplies the response ID, timestamp, model, usage, extensions and ordered items. Harden fills missing compatibility fields on sparse envelopes, including aggregate `output_text`. The provider's model can differ from the requested alias. The top-level `harden` member belongs to the current execution. Harden strips any upstream collision and omits reasoning-item `encrypted_content` before caching. Readers should accept additional fields and item types.
+On matching ordinary Responses and Chat Completions routes the admitted provider body supplies the response ID, timestamp, model, usage, extensions and ordered items. Harden fills missing compatibility fields on sparse envelopes, including aggregate `output_text`, and projects an assistant message for verified reasoning-only Responses aggregates so JSON and final-only SSE clients observe a message item. Responses admission preserves `output_text: null` when output items establish the answer and `status: null` on completed items, while validating OpenAPI `Response` envelope, output-item and `reasoning.summary` types across all items on both fresh normalization and cache replay. The provider's model can differ from the requested alias. The top-level `harden` member belongs to the current execution. Harden strips any upstream collision, omits reasoning-item `encrypted_content` before caching, and rejects retained cache entries containing reserved `harden` data. Readers should accept additional fields and item types.
 
 Cross-protocol calls, structured repairs and Jina-assisted generations use the normalized public representation. This binds the answer to the accepted attempt and retains validated search evidence without replaying repair instructions or injected context. Native search retains its final-answer selection, citation validation and opt-in URL source list. Native Responses web search has a separate cache projection. The first cache-enabled request for an operation previously stored under `v7-native` can make a billable provider call and write a new record. The old record remains available for rollback until it expires.
 

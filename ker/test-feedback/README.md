@@ -148,6 +148,10 @@ Compose `--env-file` deployment passed without volume deletion.
 
 On `215f704`, both hosted fast jobs exhausted the 180-second `runner-contracts` budget while its Go-backed Node tests compiled alongside the Go unit, parity and static tasks. Commit `a49bb79` schedules it after `go-unit` so it can reuse compiled dependencies. With the same command, assertions and budget it finished in 37.297 seconds on the hosted PR and 60.949 seconds in the certified release. Each duration is one observation. The reference timing baseline and timeout thresholds retain their existing values. [Failed push]( https://github.com/prls-co/harden-llm/actions/runs/46580099432 ) · [Failed PR]( https://github.com/prls-co/harden-llm/actions/runs/46580105065 ) · [Passing PR]( https://github.com/prls-co/harden-llm/actions/runs/46580785677 ) · [Release report](../../plans/evidence/harden-llm/pr-191/production-release/receipt.json)
 
+### PR 193 shared fast Go build and suite ordering
+
+`test/test-tiers.json` includes `go-build` in the 11-task `fast` selector so all fast Go lanes share one compilation graph, and `scripts/run-test-tier.mjs` orders `go-parity`, `go-api`, and `go-observability` after `go-unit` when selected together while keeping focused single-suite runs limited to `go-build` and the requested suite. Raw runner reports record `sourceSHA` and `sourceClean` at the tested Git root. [Closeout readiness](../../plans/runtime-responses-commit-readiness.md)
+
 Only redacted aggregates belong in this directory. Raw output, command logs,
 provider responses, credentials, cookies, request bodies, and process
 environments are forbidden. A benchmark sample with a failed task or cleanup
