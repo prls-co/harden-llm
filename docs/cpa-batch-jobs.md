@@ -279,16 +279,22 @@ The worker sets its provider transport capacity explicitly, so changing the
 admission ceiling does not leave an undisclosed 128-connection transport cap.
 HTTP/2 multiplexing and actual HTTP overlap are measured separately.
 
-CPA settings remain owned by `prls-co/CLIProxyAPI-setup`, tracked in
-[#6](https://github.com/prls-co/CLIProxyAPI-setup/issues/6). Qualify
-`request-retry: 0` against the existing `3` before changing the shared service.
-Keep cooling enabled and the existing credential/account selection. The
-request-retry setting controls additional rounds, not a concurrency allowance;
-native attempts still need observation. The HLLM feature does not silently
-change shared CPA configuration or choose another provider.
-The owner implementation is
-[CPA retry controls](https://github.com/prls-co/CLIProxyAPI-setup/pull/7), with
-isolated pinned-image evidence for 0 versus 3; the shared live setting remains 3.
+On December 16, 2026, the operator disabled additional retry rounds on the
+shared CPA gateway. [ADR-HLLM-035](adr/ADR-HLLM-035-self-hosted-cpa-batch-jobs.md)
+records why Harden-LLM owns retries. The operator controls the
+[CPA retry policy](<https://github.com/prls-co/CLIProxyAPI-setup/blob/main/docs/temporal-retry-policy.md>).
+The example configuration for a fresh CPA
+installation still allows three extra rounds, so verify the policy after a
+restore or machine move.
+
+For a slow job, check `waiting_reason` and `next_attempt_at` in
+`GET /v1/jobs/{jobID}`, then compare queue and generation time in the logs.
+For ordinary tests, set `harden.timeout_ms` to a short budget such as
+`10000` and use [request tracking](request-status.md) to see
+`admission_wait`, `retry_wait` or `provider_attempt`. A shorter generation
+budget on a batch item still leaves queue and cooldown time outside that
+budget. [CPA issue #6](<https://github.com/prls-co/CLIProxyAPI-setup/issues/6>)
+covers separate admission and keepalive qualification.
 
 ## 5. Verification
 

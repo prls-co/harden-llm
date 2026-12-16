@@ -42,3 +42,32 @@ stay unknown. Account restrictions pause admission.
 The API is opt-in. Shared CPA configuration changes, consumer migrations,
 deployment and production promotion each require their own recorded acceptance.
 See [CPA batch jobs](../cpa-batch-jobs.md) for configuration and qualification.
+
+## 4. Retry ownership accepted on December 16, 2026
+
+The shared CPA gateway allows **zero additional retry rounds**. Harden-LLM
+owns retry decisions for requests it handles. Retrying inside both layers
+could hide provider attempts and consume a test's deadline before Harden-LLM
+observed the first refusal. The tradeoff is that direct CPA clients, including
+guests, must handle transient failures themselves.
+
+- **Ordinary requests** use the stateless core's recovery policy within the
+  original deadline. Each managed attempt obtains a new permit from the
+  shared pool. The POST stays open during recovery and has no dedicated
+  Temporal workflow. [Request tracking](../request-status.md) distinguishes time
+  waiting for admission from time waiting for a retry.
+- **Batch jobs** use the Temporal dispatcher to requeue explicit capacity
+  refusals after cooldown. The provider activity runs once per attempt.
+  A timeout, lost acknowledgement or partial result cannot by itself
+  authorize replay.
+
+The CPA operator owns the [deployment policy and rollback](<https://github.com/prls-co/CLIProxyAPI-setup/blob/main/docs/temporal-retry-policy.md>).
+Harden-LLM needs only inference access. Provider cooling remains enabled.
+Changing the deployment policy does not change job deadlines, concurrency
+or the treatment of unknown usage.
+
+The v0.2.2 gateway and worker shared an active Temporal pool. The isolated
+`go-temporal-integration` suite verified shared cooldown and retry ownership.
+`TestRequestTrackingActualRetryWait` covered visible waits after simulated
+429 and 503 responses. These tests establish behavior under controlled
+failures. They do not establish a live provider quota.
