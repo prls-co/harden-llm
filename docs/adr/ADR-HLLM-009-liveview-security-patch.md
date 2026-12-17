@@ -56,3 +56,15 @@ audit findings on the 1.8 series are fixed in this version. The host overrides
 the exact 1.8.9 requirement in its pinned `prls_web` dependency. WEB-TEST-001
 checks the selected version, and both lock files can be audited with
 `mix hex.audit`. [Phoenix 1.8.17 release]( https://github.com/phoenixframework/phoenix/releases/tag/v1.8.17 )
+
+## 2026-12-16 security refresh
+
+After Go `1.26.12` cleared `go-vulnerability` (issue #197), hosted release
+run `49985877197` uncovered 16 Hex advisories in `frontend-hex-audit`
+(`TEST-021`) across `phoenix` (`1.8.17`), `phoenix_live_view` (`1.2.14`),
+`yaml_elixir` (`2.12.1`), `decimal` (`3.2.0`), `mint` (`1.11.0`), and `hpax`
+(`1.1.0`). Both the host and reusable UI package advance to `phoenix`
+`1.8.19`, `phoenix_live_view` `1.2.18`, and `yaml_elixir` `2.13.1`, and
+refresh `decimal`, `mint`, and `hpax` to their patched lockfile releases so
+both `mix hex.audit` and `mix deps.audit` remain clean. WEB-TEST-001 checks
+the updated pins.
