@@ -42,3 +42,19 @@ standard library, including GO-2026-6617 in `net/http` and `x/net/http2`.
 corresponding security fixes. Update module/CI/image pins together, retain the
 1.26 language/runtime series, and require a fresh full release certification.
 Historical evidence remains bound to its original toolchain and SHA.
+
+## 2026-12-16 security refresh
+
+Scheduled release runs `49691002689` and `49840031479` (issue #197) failed
+`go-vulnerability` (`TEST-013`) on five reachable advisories in Go `1.26.11`
+and `golang.org/x/net` `v0.60.0` (`GO-2026-7052`, `GO-2026-7051`,
+`GO-2026-7049`, `GO-2026-7039`, `GO-2026-7037`), plus two uncalled module
+advisories in `golang.org/x/net` (`GO-2026-6866`, `GO-2026-6860`).
+[Go 1.26.12](https://go.dev/doc/devel/release#go1.26.12) and
+`golang.org/x/net` `v0.65.0` resolve all seven advisories while keeping the
+1.26 language/runtime series unchanged. Because official `1.26.12` images no
+longer publish `alpine3.23`, all three Go builder Dockerfiles pin
+`golang:1.26.12-alpine3.25` by multi-arch manifest digest and refresh the
+gateway builder's Alpine `git` pin accordingly. `TEST-539` now enforces
+version parity across `go.mod`, CI `GO_VERSION`, and all three builder
+Dockerfiles.

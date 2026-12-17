@@ -47,13 +47,13 @@ defmodule HardenLlm.MixProject do
     [
       {:harden_llm_ui, path: "packages/harden_llm_ui"},
       # The pinned prls_web still requires Phoenix 1.8.9.
-      {:phoenix, "== 1.8.17", override: true},
+      {:phoenix, "== 1.8.19", override: true},
       # The pinned prls_web revision requests 4.3.0; its public API is retained
       # while the host selects the patched attribute-escaping implementation.
       {:phoenix_html, "~> 4.4.0", override: true},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       # prls_web still pins 1.2.10. Use the patched LiveView across the host.
-      {:phoenix_live_view, "== 1.2.14", override: true},
+      {:phoenix_live_view, "== 1.2.18", override: true},
       {:phoenix_template,
        git: "https://github.com/phoenixframework/phoenix_template.git",
        ref: "a5dd67cee1190bca4b7662ec3553373b5d67a0e6",
