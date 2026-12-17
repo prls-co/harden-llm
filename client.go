@@ -156,6 +156,7 @@ func (client *Client) Call(ctx context.Context, request Request) (result Result,
 		Schema: append([]byte(nil), request.Schema...), Tools: cloneTools(request.Tools),
 		ToolChoice: request.ToolChoice, ReasoningEffort: string(request.ReasoningEffort),
 		WebSearch: request.WebSearch, WebSearchTool: append(json.RawMessage(nil), request.WebSearchTool...),
+		WebSearchInclude: append([]string(nil), request.WebSearchInclude...),
 		Origin: coreruntime.Origin{
 			Client: request.Origin.Client, Component: request.Origin.Component, OperationID: request.Origin.OperationID,
 			ParentRunID: request.Origin.ParentRunID, JobID: request.Origin.JobID, TestRunID: request.Origin.TestRunID,

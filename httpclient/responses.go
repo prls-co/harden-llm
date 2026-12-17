@@ -67,7 +67,20 @@ type ResponseOutputItem struct {
 	Type    string                  `json:"type"`
 	Status  string                  `json:"status"`
 	Action  *ResponseSearchAction   `json:"action,omitempty"`
+	Results []ResponseSearchResult  `json:"results,omitempty"`
 	Content []ResponseOutputContent `json:"content,omitempty"`
+}
+type ResponseSearchResult struct {
+	Type             string `json:"type"`
+	URL              string `json:"url,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Snippet          string `json:"snippet,omitempty"`
+	ImageURL         string `json:"image_url,omitempty"`
+	ThumbnailURL     string `json:"thumbnail_url,omitempty"`
+	SourceWebsiteURL string `json:"source_website_url,omitempty"`
+	Caption          string `json:"caption,omitempty"`
+	ImageWidth       *int   `json:"image_width,omitempty"`
+	ImageHeight      *int   `json:"image_height,omitempty"`
 }
 type ResponseSearchAction struct {
 	Type    string                 `json:"type"`
@@ -148,7 +161,7 @@ func (item *ResponseOutputItem) UnmarshalJSON(data []byte) error {
 	case "message":
 		err = fields.decode(map[string]any{"content": &decoded.Content})
 	case "web_search_call":
-		err = fields.decode(map[string]any{"action": &decoded.Action})
+		err = fields.decode(map[string]any{"action": &decoded.Action, "results": &decoded.Results})
 	}
 	if err == nil {
 		*item = decoded
@@ -179,6 +192,14 @@ func (action *ResponseSearchAction) UnmarshalJSON(data []byte) error {
 
 func (source *ResponseSearchSource) UnmarshalJSON(data []byte) error {
 	return decodeResponseObject(data, map[string]any{"type": &source.Type, "url": &source.URL})
+}
+
+func (result *ResponseSearchResult) UnmarshalJSON(data []byte) error {
+	return decodeResponseObject(data, map[string]any{
+		"type": &result.Type, "url": &result.URL, "title": &result.Title, "snippet": &result.Snippet,
+		"image_url": &result.ImageURL, "thumbnail_url": &result.ThumbnailURL, "source_website_url": &result.SourceWebsiteURL,
+		"caption": &result.Caption, "image_width": &result.ImageWidth, "image_height": &result.ImageHeight,
+	})
 }
 
 func (annotation *ResponseAnnotation) UnmarshalJSON(data []byte) error {

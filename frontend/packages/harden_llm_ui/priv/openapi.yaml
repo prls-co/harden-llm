@@ -182,7 +182,7 @@ paths:
         Accepts string input or ordered text and function-call items. The API
         is stateless: `store` may be omitted or false, and server-side
         conversation fields are rejected. `include` supports
-        `web_search_call.action.sources`.
+        `web_search_call.action.sources` and `web_search_call.results`.
         The encoded request body is limited to 256 KiB. Streaming emits the
         completed hardened result using typed Responses events; it does not
         expose provisional provider output.
@@ -1252,7 +1252,7 @@ components:
         incomplete: {type: boolean}
         warnings:
           type: array
-          maxItems: 12
+          maxItems: 16
           uniqueItems: true
           description: Reasons optional search evidence was omitted. Nonempty warnings
             imply incomplete; a valid answer remains available. Unsupported types may
@@ -1262,7 +1262,8 @@ components:
             enum: [invalid_source, source_limit, invalid_call, call_limit,
               source_reference_limit, unsupported_source_type, invalid_citation,
               unsupported_citation_type, citation_text_unavailable, citation_limit,
-              malformed_metadata, entry_point_truncated]
+              malformed_metadata, entry_point_truncated, unsupported_result_type,
+              invalid_result, result_limit, result_truncated]
         citationTextSha256: {type: string}
         calls:
           type: array
@@ -2358,7 +2359,7 @@ components:
             - {$ref: '#/components/schemas/ResponseSearchChoice'}
         include:
           type: array
-          items: {type: string, enum: [web_search_call.action.sources]}
+          items: {type: string, enum: [web_search_call.action.sources, web_search_call.results]}
         text:
           type: object
           properties:

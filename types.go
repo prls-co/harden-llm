@@ -92,6 +92,7 @@ type Request struct {
 	ReasoningEffort    ReasoningEffort         `json:"reasoning_effort,omitempty"`
 	WebSearch          bool                    `json:"webSearch,omitempty"`
 	WebSearchTool      json.RawMessage         `json:"webSearchTool,omitempty"`
+	WebSearchInclude   []string                `json:"webSearchInclude,omitempty"`
 	// OptionProtocol identifies ordinary HTTP options in their original wire format.
 	OptionProtocol  string               `json:"-"`
 	ProviderOptions map[string]any       `json:"providerOptions,omitempty"`
@@ -202,9 +203,21 @@ type BranchCache struct {
 
 type SearchResult = coreruntime.SearchResult
 type SearchCall = coreruntime.SearchCall
+type SearchCallResult = coreruntime.SearchCallResult
 type SearchAction = coreruntime.SearchAction
 type SearchSource = coreruntime.SearchSource
 type SearchCitation = coreruntime.SearchCitation
+
+const (
+	WebSearchIncludeActionSources = coreruntime.WebSearchIncludeActionSources
+	WebSearchIncludeResults       = coreruntime.WebSearchIncludeResults
+	SearchResultTypeText          = coreruntime.SearchResultTypeText
+	SearchResultTypeImage         = coreruntime.SearchResultTypeImage
+)
+
+func NormalizeWebSearchInclude(values []string) ([]string, string, bool) {
+	return coreruntime.NormalizeWebSearchInclude(values)
+}
 
 // CallType identifies text or contracted structured-output execution.
 type CallType string

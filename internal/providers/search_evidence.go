@@ -11,10 +11,11 @@ import (
 // searchEvidence admits optional provider metadata into the strict canonical
 // projection. Its warnings contain finite codes, never provider-controlled text.
 type searchEvidence struct {
-	result *runtime.SearchResult
-	text   string
-	seen   map[string]bool
-	refs   int
+	result     *runtime.SearchResult
+	text       string
+	seen       map[string]bool
+	refs       int
+	resultRefs int
 }
 
 func (e *searchEvidence) warn(code string) {
@@ -59,6 +60,10 @@ func (e *searchEvidence) addSource(raw, title string) bool {
 }
 
 func (e *searchEvidence) addCall(call runtime.SearchCall, sources []runtime.SearchSource) {
+	e.addCallWithResults(call, sources, false, nil)
+}
+
+func (e *searchEvidence) addCallWithResults(call runtime.SearchCall, sources []runtime.SearchSource, hasResults bool, results []runtime.SearchCallResult) {
 	if len(e.result.Calls) >= runtime.MaxSearchCalls || !runtime.ValidSearchCall(call) {
 		if len(e.result.Calls) >= runtime.MaxSearchCalls {
 			e.warn(runtime.SearchWarningCallLimit)
@@ -89,6 +94,43 @@ func (e *searchEvidence) addCall(call runtime.SearchCall, sources []runtime.Sear
 		}
 		call.Sources = append(call.Sources, source)
 		e.refs++
+	}
+	call.HasResults = hasResults
+	if hasResults && len(results) > 0 {
+		type resultKey struct {
+			kind, a, b, c, d string
+			w, h             int
+			hasW, hasH       bool
+		}
+		seenResults := make(map[resultKey]bool, len(results))
+		for _, entry := range results {
+			if !runtime.IsValidSearchCallResult(entry) {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			key := resultKey{kind: entry.Type}
+			if entry.Type == runtime.SearchResultTypeText {
+				key.a, key.b, key.c = entry.URL, entry.Title, entry.Snippet
+			} else {
+				key.a, key.b, key.c, key.d = entry.ImageURL, entry.ThumbnailURL, entry.SourceWebsiteURL, entry.Caption
+				if entry.ImageWidth != nil {
+					key.w, key.hasW = *entry.ImageWidth, true
+				}
+				if entry.ImageHeight != nil {
+					key.h, key.hasH = *entry.ImageHeight, true
+				}
+			}
+			if seenResults[key] {
+				continue
+			}
+			seenResults[key] = true
+			if len(call.Results) >= runtime.MaxSearchCallResults || e.resultRefs >= runtime.MaxSearchResultRefs {
+				e.warn(runtime.SearchWarningResultLimit)
+				continue
+			}
+			call.Results = append(call.Results, entry)
+			e.resultRefs++
+		}
 	}
 	e.result.Calls = append(e.result.Calls, call)
 }

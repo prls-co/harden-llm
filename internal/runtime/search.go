@@ -30,12 +30,23 @@ const (
 	SearchModeJina        = "jina"
 	SearchCostUnavailable = "unavailable"
 
+	WebSearchIncludeActionSources = "web_search_call.action.sources"
+	WebSearchIncludeResults       = "web_search_call.results"
+
+	SearchResultTypeText  = "text_result"
+	SearchResultTypeImage = "image_result"
+
 	MaxSearchSources              = 50
 	MaxSearchCalls                = 32
 	MaxSearchSourceRefs           = 200
+	MaxSearchCallResults          = 64
+	MaxSearchResultRefs           = 200
 	MaxSearchTextBytes            = 4096
+	MaxSearchTitleBytes           = 1024
+	MaxSearchSnippetBytes         = 16384
+	MaxSearchCaptionBytes         = 4096
 	MaxSearchCitations            = MaxSearchSourceRefs
-	MaxSearchWarnings             = 12
+	MaxSearchWarnings             = 16
 	MaxSearchEntryPointCodePoints = 32768
 )
 
@@ -52,7 +63,39 @@ const (
 	SearchWarningCitationLimit           = "citation_limit"
 	SearchWarningMalformedMetadata       = "malformed_metadata"
 	SearchWarningEntryPointTruncated     = "entry_point_truncated"
+	SearchWarningUnsupportedResultType   = "unsupported_result_type"
+	SearchWarningInvalidResult           = "invalid_result"
+	SearchWarningResultLimit             = "result_limit"
+	SearchWarningResultTruncated         = "result_truncated"
 )
+
+// NormalizeWebSearchInclude validates, deduplicates, and canonically orders
+// Responses web-search include values so cache keys and request mapping are
+// independent of caller ordering or duplicate entries.
+func NormalizeWebSearchInclude(values []string) ([]string, string, bool) {
+	if len(values) == 0 {
+		return nil, "", true
+	}
+	var sources, results bool
+	for _, item := range values {
+		switch item {
+		case WebSearchIncludeActionSources:
+			sources = true
+		case WebSearchIncludeResults:
+			results = true
+		default:
+			return nil, item, false
+		}
+	}
+	out := make([]string, 0, 2)
+	if sources {
+		out = append(out, WebSearchIncludeActionSources)
+	}
+	if results {
+		out = append(out, WebSearchIncludeResults)
+	}
+	return out, "", true
+}
 
 // NewSearchResult constructs a canonical SearchResult with non-nil Sources and
 // unavailable search cost status so empty results pass admission.
@@ -67,10 +110,27 @@ func NewSearchResult(mode string, sources ...SearchSource) *SearchResult {
 }
 
 type SearchCall struct {
-	ID      string         `json:"id,omitempty"`
-	Status  string         `json:"status"`
-	Action  *SearchAction  `json:"action,omitempty"`
-	Sources []SearchSource `json:"sources,omitempty"`
+	ID         string             `json:"id,omitempty"`
+	Status     string             `json:"status"`
+	Action     *SearchAction      `json:"action,omitempty"`
+	Sources    []SearchSource     `json:"sources,omitempty"`
+	Results    []SearchCallResult `json:"results,omitempty"`
+	HasResults bool               `json:"hasResults,omitempty"`
+}
+
+// SearchCallResult retains one bounded raw result entry returned under
+// web_search_call.results, kept distinct from action.sources and citations.
+type SearchCallResult struct {
+	Type             string `json:"type"`
+	URL              string `json:"url,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Snippet          string `json:"snippet,omitempty"`
+	ImageURL         string `json:"imageUrl,omitempty"`
+	ThumbnailURL     string `json:"thumbnailUrl,omitempty"`
+	SourceWebsiteURL string `json:"sourceWebsiteUrl,omitempty"`
+	Caption          string `json:"caption,omitempty"`
+	ImageWidth       *int   `json:"imageWidth,omitempty"`
+	ImageHeight      *int   `json:"imageHeight,omitempty"`
 }
 
 type SearchAction struct {
@@ -201,6 +261,7 @@ func validateSearchCalls(calls []SearchCall, sources map[string]bool) error {
 		return errors.New("runtime: search provenance is invalid")
 	}
 	refs := 0
+	resultRefs := 0
 	for _, call := range calls {
 		if !IsValidSearchCall(call) {
 			return errors.New("runtime: search call is invalid")
@@ -211,11 +272,71 @@ func validateSearchCalls(calls []SearchCall, sources map[string]bool) error {
 				return errors.New("runtime: search call source is invalid")
 			}
 		}
+		if len(call.Results) > 0 && !call.HasResults {
+			return errors.New("runtime: search call results presence flag is invalid")
+		}
+		if len(call.Results) > MaxSearchCallResults {
+			return errors.New("runtime: too many search call results")
+		}
+		resultRefs += len(call.Results)
+		for _, entry := range call.Results {
+			if !IsValidSearchCallResult(entry) {
+				return errors.New("runtime: search call result is invalid")
+			}
+		}
 	}
 	if refs > MaxSearchSourceRefs {
 		return errors.New("runtime: too many search call sources")
 	}
+	if resultRefs > MaxSearchResultRefs {
+		return errors.New("runtime: too many search call results")
+	}
 	return nil
+}
+
+// IsValidSearchCallResult validates one canonical raw web_search_call.results entry.
+func IsValidSearchCallResult(entry SearchCallResult) bool {
+	switch entry.Type {
+	case SearchResultTypeText:
+		if entry.ImageURL != "" || entry.ThumbnailURL != "" || entry.SourceWebsiteURL != "" || entry.Caption != "" || entry.ImageWidth != nil || entry.ImageHeight != nil {
+			return false
+		}
+		if entry.URL != "" && !IsValidSearchURL(entry.URL) {
+			return false
+		}
+		if len(entry.Title) > MaxSearchTitleBytes || len(entry.Snippet) > MaxSearchSnippetBytes {
+			return false
+		}
+		if !utf8.ValidString(entry.Title) || !utf8.ValidString(entry.Snippet) {
+			return false
+		}
+		return entry.URL != "" || entry.Title != "" || entry.Snippet != ""
+	case SearchResultTypeImage:
+		if entry.URL != "" || entry.Title != "" || entry.Snippet != "" {
+			return false
+		}
+		if !IsValidSearchURL(entry.ImageURL) {
+			return false
+		}
+		if entry.ThumbnailURL != "" && !IsValidSearchURL(entry.ThumbnailURL) {
+			return false
+		}
+		if entry.SourceWebsiteURL != "" && !IsValidSearchURL(entry.SourceWebsiteURL) {
+			return false
+		}
+		if len(entry.Caption) > MaxSearchCaptionBytes || !utf8.ValidString(entry.Caption) {
+			return false
+		}
+		if entry.ImageWidth != nil && *entry.ImageWidth < 0 {
+			return false
+		}
+		if entry.ImageHeight != nil && *entry.ImageHeight < 0 {
+			return false
+		}
+		return true
+	default:
+		return false
+	}
 }
 
 func validateSearchCitations(citations []SearchCitation) error {
@@ -232,7 +353,8 @@ func validSearchWarning(code string) bool {
 	case SearchWarningInvalidSource, SearchWarningSourceLimit, SearchWarningInvalidCall, SearchWarningCallLimit,
 		SearchWarningSourceReferenceLimit, SearchWarningUnsupportedSourceType, SearchWarningInvalidCitation,
 		SearchWarningUnsupportedCitationType, SearchWarningCitationTextUnavailable, SearchWarningCitationLimit,
-		SearchWarningMalformedMetadata, SearchWarningEntryPointTruncated:
+		SearchWarningMalformedMetadata, SearchWarningEntryPointTruncated, SearchWarningUnsupportedResultType,
+		SearchWarningInvalidResult, SearchWarningResultLimit, SearchWarningResultTruncated:
 		return true
 	default:
 		return false

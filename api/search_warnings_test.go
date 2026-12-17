@@ -6,7 +6,7 @@ import "testing"
 
 func TestSearchWarningsReferenceContract(t *testing.T) {
 	t.Parallel()
-	valid := `{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","incomplete":true,"warnings":["invalid_citation","unsupported_source_type"]}`
+	valid := `{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","incomplete":true,"warnings":["invalid_citation","unsupported_source_type","unsupported_result_type","invalid_result","result_limit","result_truncated"]}`
 	if err := Validate("ReferenceWebSearchResult", []byte(valid)); err != nil {
 		t.Fatal(err)
 	}

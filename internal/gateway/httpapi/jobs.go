@@ -110,6 +110,10 @@ func (api *API) createJob(w http.ResponseWriter, r *http.Request) {
 		if call.ReasoningEffort == "" {
 			call.ReasoningEffort = "low"
 		}
+		if len(native.Include) > 0 {
+			writeRequestError(w, errors.New("Batch v1 does not support web-search include projections."), "include")
+			return
+		}
 		if call.ReasoningEffort != "low" || call.WebSearch {
 			writeRequestError(w, errors.New("Batch v1 requires reasoning low and no web-search execution."), "reasoning")
 			return
@@ -195,7 +199,7 @@ func (api *API) jobResult(w http.ResponseWriter, r *http.Request) {
 // EncodeBatchResponse renders the normalized Responses shape used by batch artifacts.
 func EncodeBatchResponse(g batch.Generation, result hardenllm.Result, at time.Time) (json.RawMessage, error) {
 	result.NativeResponse = nil
-	v, err := responsesResponse(g.ModelID, result, at.Unix(), true, g.ParallelToolCalls, false)
+	v, err := responsesResponse(g.ModelID, result, at.Unix(), true, g.ParallelToolCalls, false, false)
 	if err != nil {
 		return nil, err
 	}

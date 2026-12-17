@@ -213,7 +213,7 @@ func (api *API) responses(writer http.ResponseWriter, request *http.Request) {
 	if input.ParallelToolCalls != nil {
 		parallelToolCalls = *input.ParallelToolCalls
 	}
-	response, err := responsesResponse(input.Model, result, result.ResponseCreatedAt, diagnostics, parallelToolCalls, prepared.IncludeSearchSources)
+	response, err := responsesResponse(input.Model, result, result.ResponseCreatedAt, diagnostics, parallelToolCalls, prepared.IncludeSearchSources, prepared.IncludeSearchResults)
 	if err != nil {
 		if tracked != nil {
 			tracked.session.Finish("failed", "response_projection_error", true)
@@ -252,6 +252,7 @@ type preparedResponses struct {
 	Recovery             hardenllm.RecoveryPolicy
 	Diagnostics          bool
 	IncludeSearchSources bool
+	IncludeSearchResults bool
 }
 
 func prepareResponses(writer http.ResponseWriter, input responsesRequest) (preparedResponses, bool) {
@@ -259,10 +260,17 @@ func prepareResponses(writer http.ResponseWriter, input responsesRequest) (prepa
 		writeError(writer, http.StatusBadRequest, "invalid_request_error", "unsupported_field", "Server-side response state is not supported by this stateless API.", "previous_response_id")
 		return preparedResponses{}, false
 	}
-	for _, item := range input.Include {
-		if item != "web_search_call.action.sources" {
-			writeError(writer, http.StatusBadRequest, "invalid_request_error", "unsupported_value", "Unsupported include value: "+item, "include")
-			return preparedResponses{}, false
+	normalizedInclude, badInclude, validInclude := hardenllm.NormalizeWebSearchInclude(input.Include)
+	if !validInclude {
+		writeError(writer, http.StatusBadRequest, "invalid_request_error", "unsupported_value", "Unsupported include value: "+badInclude, "include")
+		return preparedResponses{}, false
+	}
+	var includeSources, includeResults bool
+	for _, item := range normalizedInclude {
+		if item == hardenllm.WebSearchIncludeActionSources {
+			includeSources = true
+		} else if item == hardenllm.WebSearchIncludeResults {
+			includeResults = true
 		}
 	}
 
@@ -340,8 +348,8 @@ func prepareResponses(writer http.ResponseWriter, input responsesRequest) (prepa
 	return preparedResponses{Request: hardenllm.Request{
 		ModelID: input.Model, Messages: messages, CallType: callType, Schema: schema, Tools: tools,
 		ToolChoice: choice, ReasoningEffort: hardenllm.ReasoningEffort(reasoningEffort), WebSearch: webSearch, WebSearchTool: webSearchTool,
-		ProviderOptions: input.options, OptionProtocol: protocol,
-	}, Connection: connection, Cache: cache, Timeout: timeout, Recovery: recovery, Diagnostics: diagnostics, IncludeSearchSources: len(input.Include) > 0}, true
+		WebSearchInclude: normalizedInclude, ProviderOptions: input.options, OptionProtocol: protocol,
+	}, Connection: connection, Cache: cache, Timeout: timeout, Recovery: recovery, Diagnostics: diagnostics, IncludeSearchSources: includeSources, IncludeSearchResults: includeResults}, true
 }
 
 func validateFunctionTools(w http.ResponseWriter, tools []hardenllm.FunctionTool, callType hardenllm.CallType) bool {

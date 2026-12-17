@@ -122,6 +122,16 @@ func (api *API) streamResponses(writer http.ResponseWriter, request *http.Reques
 				}
 			}
 		case "web_search_call":
+			delete(added, "results")
+			if actionRaw, ok := added["action"].(map[string]any); ok {
+				actionAdded := make(map[string]any, len(actionRaw))
+				for key, value := range actionRaw {
+					if key != "sources" {
+						actionAdded[key] = value
+					}
+				}
+				added["action"] = actionAdded
+			}
 			if !writeResponseEvent(writer, flusher, &sequence, "response.output_item.added", map[string]any{"output_index": index, "item": added}) {
 				return
 			}

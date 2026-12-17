@@ -126,6 +126,18 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 		return runtime.PreparedOperation{}, err
 	}
 	nativeSearch := nativeWebSearchEnabled(connection, call)
+	normalizedInclude, badInclude, validInclude := runtime.NormalizeWebSearchInclude(call.WebSearchInclude)
+	if !validInclude {
+		return runtime.PreparedOperation{}, &retry.ValidationError{Field: "include", Message: "unsupported include value: " + badInclude}
+	}
+	call.WebSearchInclude = normalizedInclude
+	for _, item := range normalizedInclude {
+		if item == runtime.WebSearchIncludeResults {
+			if !(searchRequested(call) && nativeSearch && connection.APIInferenceType == "responses" && !strings.EqualFold(connection.Provider, "perplexity")) {
+				return runtime.PreparedOperation{}, &retry.ValidationError{Field: "include", Message: "web_search_call.results requires an upstream with native Responses web search"}
+			}
+		}
+	}
 	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeSearch) && len(call.WebSearchTool) > 0 {
 		var tool map[string]json.RawMessage
 		if err := json.Unmarshal(call.WebSearchTool, &tool); err != nil {
@@ -606,9 +618,20 @@ func requestTimeout(options map[string]any) (time.Duration, error) {
 }
 
 func isEventStream(contentType string, body []byte) bool {
-	return isEventStreamContentType(contentType) ||
-		bytes.HasPrefix(bytes.TrimSpace(body), []byte("data:"))
+	if isEventStreamContentType(contentType) {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
 }
+
+// unconfirmedStreamError preserves the underlying ProviderError classification
+// while marking a stream interrupted after provider events as unconfirmed so
+// core retry loops cannot silently replay ambiguous inference.
+type unconfirmedStreamError struct{ error }
+
+func (e unconfirmedStreamError) Unwrap() error              { return e.error }
+func (e unconfirmedStreamError) InferenceUnconfirmed() bool { return true }
 
 func isEventStreamContentType(contentType string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "text/event-stream")
@@ -766,7 +789,11 @@ func collectResponsesEventStreamReaderContextWithProgress(parent, local context.
 				diagnostics.TerminalState = "missing"
 				captureTransportFailure(&diagnostics, parent, readErr, "response_stream")
 				publish()
-				return observed, &retry.ProviderError{Err: errors.New("provider response stream ended before completion"), Code: "STREAM_TERMINAL_REQUIRED", Category: retry.CategoryNetwork}, diagnostics
+				var streamErr error = &retry.ProviderError{Err: errors.New("provider response stream ended before completion"), Code: "STREAM_TERMINAL_REQUIRED", Category: retry.CategoryNetwork}
+				if diagnostics.EventCount > 0 {
+					streamErr = unconfirmedStreamError{error: streamErr}
+				}
+				return observed, streamErr, diagnostics
 			}
 			diagnostics.TerminalState = "missing"
 			captureTransportFailure(&diagnostics, parent, readErr, "response_stream")

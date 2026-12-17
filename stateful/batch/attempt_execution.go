@@ -165,7 +165,9 @@ func (a *Activities) InvokeAttempt(ctx context.Context, id string) (returned Inv
 			observation.Outcome.Admission = "restricted"
 		}
 		var providerErr *hardenllm.ProviderError
-		if !errors.As(executionErr, &providerErr) || providerErr.Status == 0 || errors.Is(executionErr, context.Canceled) || errors.Is(executionErr, context.DeadlineExceeded) {
+		var uncertain interface{ InferenceUnconfirmed() bool }
+		unconfirmedErr := errors.As(executionErr, &uncertain) && uncertain.InferenceUnconfirmed()
+		if unconfirmedErr || errors.Is(executionErr, context.Canceled) || errors.Is(executionErr, context.DeadlineExceeded) || !errors.As(executionErr, &providerErr) || (providerErr.Status == 0 && !confirmedZeroStatusProviderFailure(providerErr)) {
 			observation.Outcome.Kind = "unconfirmed"
 		}
 		return returned, nil
@@ -380,4 +382,17 @@ func readAttemptArtifact(ctx context.Context, artifacts Artifacts, attempt Attem
 		return empty, closeErr
 	}
 	return decodeAttemptArtifact(raw, attempt)
+}
+
+func confirmedZeroStatusProviderFailure(err *hardenllm.ProviderError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.Code {
+	case "COMPLETION_INCOMPLETE", "PROVIDER_REFUSAL", "COMPLETION_LIMIT", "COMPLETION_UNSUPPORTED",
+		"STRUCTURED_PARSE", "STRUCTURED_SCHEMA", "empty_response":
+		return true
+	default:
+		return false
+	}
 }

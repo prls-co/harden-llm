@@ -72,6 +72,15 @@ func TestWebSearchRequestParitySchema(t *testing.T) {
 	if err := Validate("ResponseRequest", body); err != nil {
 		t.Fatal(err)
 	}
+	for _, include := range []string{`["web_search_call.results"]`, `["web_search_call.action.sources","web_search_call.results"]`} {
+		req := []byte(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":` + include + `}`)
+		if err := Validate("ResponseRequest", req); err != nil {
+			t.Errorf("valid include %s rejected: %v", include, err)
+		}
+	}
+	if err := Validate("ResponseRequest", []byte(`{"model":"fixture","input":"hello","include":["reasoning.encrypted_content"]}`)); err == nil {
+		t.Fatal("unsupported include accepted")
+	}
 	invalid := []byte(`{"model":"fixture","input":[{"role":"user","content":[{"type":"input_text","text":"hello","annotations":[]}]}]}`)
 	if err := Validate("ResponseRequest", invalid); err == nil {
 		t.Fatal("annotations are only supported on output_text")

@@ -607,6 +607,7 @@ func repairInputs(connection runtime.Connection, call runtime.Call) (runtime.Con
 	// Repair is a schema-recovery operation. It never performs a new search;
 	// generation evidence is carried by the runtime result instead.
 	call.WebSearch = false
+	call.WebSearchInclude = nil
 	entries := make([]string, 0, len(repair.History))
 	for _, entry := range repair.History {
 		output, _ := json.Marshal(entry.Output)
@@ -700,12 +701,15 @@ func addNativeWebSearch(payload map[string]any, call runtime.Call) {
 	if call.ToolChoice.Mode == "required" {
 		payload["tool_choice"] = map[string]any{"type": "web_search"}
 	}
-	addWebSearchSources(payload)
+	addWebSearchIncludes(payload, call)
 }
 
-func addWebSearchSources(payload map[string]any) {
-	const sourceInclude = "web_search_call.action.sources"
-	includes := make([]any, 0, 1)
+func addWebSearchIncludes(payload map[string]any, call runtime.Call) {
+	desired, _, ok := runtime.NormalizeWebSearchInclude(call.WebSearchInclude)
+	if !ok || len(desired) == 0 {
+		desired = []string{runtime.WebSearchIncludeActionSources}
+	}
+	includes := make([]any, 0, len(desired))
 	switch existing := payload["include"].(type) {
 	case []any:
 		includes = append(includes, existing...)
@@ -714,17 +718,22 @@ func addWebSearchSources(payload map[string]any) {
 			includes = append(includes, value)
 		}
 	case nil:
-		// Add the source projection below.
 	default:
 		return
 	}
-	for _, value := range includes {
-		if value == sourceInclude {
-			payload["include"] = includes
-			return
+	for _, want := range desired {
+		found := false
+		for _, value := range includes {
+			if value == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			includes = append(includes, want)
 		}
 	}
-	payload["include"] = append(includes, sourceInclude)
+	payload["include"] = includes
 }
 
 func responsesTools(tools []runtime.FunctionTool) []any {

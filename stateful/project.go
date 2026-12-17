@@ -69,7 +69,7 @@ func projectRun(runID string, input RunInput, resolved resolvedRun, result harde
 			status = "timeout"
 		}
 	}
-	out := RecordedRunOutput{SchemaVersion: 4, RunID: runID, Status: status, Output: result.Output, CallID: result.CallID, TraceID: result.TraceID, Origin: input.Origin, Search: result.Search, Accounting: result.Accounting, Cache: result.Cache, Attempts: []Attempt{}, Artifacts: []ArtifactMetadata{}, ResultSource: ResultSource{Kind: result.ResultSource.Kind, AttemptNumber: result.ResultSource.AttemptNumber}, TotalCallDurationMs: max(finished.Sub(started).Milliseconds(), 0), TotalActualWaitMs: result.Diagnostics.TotalActualWaitMs}
+	out := RecordedRunOutput{SchemaVersion: 4, RunID: runID, Status: status, Output: result.Output, CallID: result.CallID, TraceID: result.TraceID, Origin: input.Origin, Search: projectReferenceSearch(result.Search), Accounting: result.Accounting, Cache: result.Cache, Attempts: []Attempt{}, Artifacts: []ArtifactMetadata{}, ResultSource: ResultSource{Kind: result.ResultSource.Kind, AttemptNumber: result.ResultSource.AttemptNumber}, TotalCallDurationMs: max(finished.Sub(started).Milliseconds(), 0), TotalActualWaitMs: result.Diagnostics.TotalActualWaitMs}
 	if out.Cache.Mode == "" {
 		out.Cache.Mode = input.CacheMode
 		if out.Cache.Mode == "" {
@@ -118,4 +118,28 @@ func historyRunSummary(input RunInput, out RunOutput, started, finished time.Tim
 		model = out.SelectedTarget.ModelID
 	}
 	return HistorySummary{RunID: out.RunID, ProfileID: input.ProfileID, ModelID: model, Status: out.Status, StartedAt: started, FinishedAt: finished, CacheServed: out.Cache.Served, ResultSource: string(out.ResultSource.Kind), ProviderTokens: out.Accounting.Provider.Usage.TotalTokens, ResultTokens: out.Accounting.Result.Usage.TotalTokens, KnownCostUSD: out.Accounting.Provider.Cost.KnownSubtotalUSD, KnownCostObservations: out.Accounting.Provider.Cost.KnownObservations, UnknownCostObservations: out.Accounting.Provider.Cost.UnknownObservations, DurationMS: out.TotalCallDurationMs}
+}
+
+func projectReferenceSearch(search *hardenllm.SearchResult) *hardenllm.SearchResult {
+	if search == nil || len(search.Calls) == 0 {
+		return search
+	}
+	needsStrip := false
+	for _, call := range search.Calls {
+		if call.HasResults || len(call.Results) > 0 {
+			needsStrip = true
+			break
+		}
+	}
+	if !needsStrip {
+		return search
+	}
+	projected := *search
+	projected.Calls = make([]hardenllm.SearchCall, len(search.Calls))
+	for i, call := range search.Calls {
+		call.Results = nil
+		call.HasResults = false
+		projected.Calls[i] = call
+	}
+	return &projected
 }

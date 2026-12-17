@@ -167,7 +167,23 @@ func TestWebSearchRequestParityGatewayToProvider(t *testing.T) {
 	})
 	before := dispatches.Load()
 	w := send(`{"model":"fixture","input":"hello","include":["web_search_call.results"]}`)
-	if w.Code != 400 || dispatches.Load() != before || !strings.Contains(w.Body.String(), "include") {
-		t.Fatalf("invalid include: status=%d body=%s", w.Code, w.Body.String())
+	if w.Code != 400 || dispatches.Load() != before || !strings.Contains(w.Body.String(), `"param":"include"`) {
+		t.Fatalf("results include without web_search should be rejected: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = send(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":["web_search_call.results"],"harden":{"upstream":"fallback"}}`)
+	if w.Code != 400 || dispatches.Load() != before || !strings.Contains(w.Body.String(), `"param":"include"`) {
+		t.Fatalf("results include on fallback should be rejected: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = send(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":["reasoning.encrypted_content"]}`)
+	if w.Code != 400 || dispatches.Load() != before || !strings.Contains(w.Body.String(), `"param":"include"`) {
+		t.Fatalf("unsupported include should be rejected: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = send(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":["web_search_call.results"]}`)
+	if w.Code != 200 || dispatches.Load() != before+1 {
+		t.Fatalf("capable route should accept web_search_call.results: status=%d body=%s", w.Code, w.Body.String())
+	}
+	got := <-received
+	if inc, ok := got["include"].([]any); !ok || len(inc) != 1 || inc[0] != "web_search_call.results" {
+		t.Fatalf("results-only include altered upstream: %#v", got["include"])
 	}
 }

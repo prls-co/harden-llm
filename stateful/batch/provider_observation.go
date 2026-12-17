@@ -39,6 +39,13 @@ func ObserveProviderDispatch(r hardenllm.ProviderResult, err error) (Outcome, er
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &p) && p.Category == retry.CategoryNetwork) {
 		o.Kind = "unconfirmed"
 	}
+	if o.Kind == "policy" {
+		if errors.As(err, &p) {
+			copy := *p
+			copy.Category = retry.CategoryOther
+			err = &copy
+		}
+	}
 	if o.Kind == "unconfirmed" {
 		if errors.As(err, &p) {
 			copy := *p
