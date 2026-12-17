@@ -485,6 +485,9 @@ func Classify(err error, policy Policy) Classification {
 			category := providerError.Category
 			return metadata(category, policy.Allows(category) && category != CategoryOther && category != CategoryParse && category != CategoryRefusal && category != CategoryTimeout && category != CategoryCanceled)
 		}
+		if isPolicyRefusal(providerError) {
+			return metadata(CategoryOther, false)
+		}
 		if providerError.Status == 429 {
 			classification := metadata(CategoryRateLimit, policy.Allows(CategoryRateLimit))
 			classification.RetryAfter = nonnegativeDuration(providerError.RetryAfter)
@@ -554,6 +557,20 @@ func clampRandom(value float64) float64 {
 		return 1
 	}
 	return value
+}
+
+func isPolicyRefusal(err *ProviderError) bool {
+	if err == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(err.Code)) {
+	case "insufficient_quota", "billing_hard_limit_reached", "billing_not_active", "account_deactivated", "policy_violation":
+		return true
+	case "auth_unavailable":
+		return err.RetryAfter <= 0
+	default:
+		return false
+	}
 }
 
 func categoryForCode(code string) Category {

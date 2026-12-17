@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -205,7 +206,7 @@ func TestCPAResponsesSearchResultsNormalization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prepared := preparedRequest{protocol: "openai.responses", callType: "text", searchMode: "native", nativeResponse: true}
+	prepared := preparedRequest{protocol: "openai.responses", callType: "text", searchMode: "native", nativeResponse: true, includeResults: true}
 	result, err := normalizeDecodedResponse(prepared, decoded, nil)
 	if err != nil {
 		t.Fatalf("normalizeDecodedResponse failed: %v", err)
@@ -416,6 +417,140 @@ func TestCPAResponsesGemini4NeonCarbonFixtures(t *testing.T) {
 		var providerErr *retry.ProviderError
 		if !errors.As(err, &providerErr) || providerErr.Code != "ACCOUNTING_INVALID" {
 			t.Fatalf("expected ACCOUNTING_INVALID, got %v", err)
+		}
+	})
+
+	t.Run("unrequested upstream results do not pollute warnings or retain results", func(t *testing.T) {
+		decoded, err := decodeJSONObject([]byte(`{
+			"status":"completed",
+			"model":"gpt-5.6-luna",
+			"output":[
+				{
+					"id":"ws_1",
+					"type":"web_search_call",
+					"status":"completed",
+					"action":{"type":"search","query":"q","sources":[{"type":"url","url":"https://sources.example/a"}]},
+					"results":[{"type":"unsupported_video","url":"javascript:alert(1)"}]
+				},
+				{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+			]
+		}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := normalizeDecodedResponse(preparedRequest{protocol: "openai.responses", callType: "text", searchMode: "native", nativeResponse: true, includeResults: false}, decoded, nil)
+		if err != nil {
+			t.Fatalf("normalizeDecodedResponse failed: %v", err)
+		}
+		if res.Search == nil || len(res.Search.Calls) != 1 {
+			t.Fatalf("unexpected search result: %#v", res.Search)
+		}
+		if res.Search.Incomplete || len(res.Search.Warnings) != 0 {
+			t.Fatalf("unrequested results polluted warnings/incomplete: %#v", res.Search)
+		}
+		if res.Search.Calls[0].HasResults || len(res.Search.Calls[0].Results) != 0 {
+			t.Fatalf("unrequested results were retained: %#v", res.Search.Calls[0])
+		}
+		nativeItem := res.NativeResponse["output"].([]any)[0].(map[string]any)
+		if _, leaked := nativeItem["results"]; leaked {
+			t.Fatalf("unrequested results leaked into NativeResponse: %#v", nativeItem)
+		}
+	})
+
+	t.Run("ProviderOptions include web_search_call.results enforces capability gate", func(t *testing.T) {
+		upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}`))
+		}))
+		defer upstream.Close()
+		router := newTLSTestRouter(t, upstream, nil)
+		fallback := runtime.Connection{ID: "fb", Provider: "cpa", APIInferenceType: "responses", BaseURL: upstream.URL + "/v1", SupportsWebSearch: false}
+		_, err := router.Prepare(context.Background(), fallback, runtime.Credential{APIKey: "synthetic"}, runtime.Call{
+			ModelID: "gpt-5.6-luna", CallType: "text", Messages: providerMessages("", "q"),
+			WebSearch: true, ProviderOptions: map[string]any{"include": []string{runtime.WebSearchIncludeResults}},
+		})
+		var valErr *retry.ValidationError
+		if !errors.As(err, &valErr) || valErr.Field != "include" {
+			t.Fatalf("ProviderOptions include bypass was not rejected: %v", err)
+		}
+	})
+
+	t.Run("mid-stream read error after event and post-output SSE error never replay", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body func() io.ReadCloser
+			ct   string
+		}{
+			{
+				name: "unexpected EOF after created event on text/event-stream",
+				ct:   "text/event-stream",
+				body: func() io.ReadCloser {
+					return &errorReadCloser{
+						reader: strings.NewReader("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"),
+						err:    io.ErrUnexpectedEOF,
+					}
+				},
+			},
+			{
+				name: "unexpected EOF after created event without SSE content-type",
+				ct:   "text/plain",
+				body: func() io.ReadCloser {
+					return &errorReadCloser{
+						reader: strings.NewReader("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\"}}\n\n"),
+						err:    io.ErrUnexpectedEOF,
+					}
+				},
+			},
+			{
+				name: "SSE error event after partial output delta",
+				ct:   "text/event-stream",
+				body: func() io.ReadCloser {
+					return io.NopCloser(strings.NewReader(
+						"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n" +
+							"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n",
+					))
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var dispatches atomic.Int32
+				guard, err := newEndpointGuard(EndpointPolicy{PrivateAllowedHosts: []string{"fixture.invalid"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				router := &Router{
+					client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+						dispatches.Add(1)
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": {tc.ct}},
+							Body:       tc.body(),
+						}, nil
+					})},
+					guard:            guard,
+					maxResponseBytes: defaultMaxResponseBytes,
+				}
+				conn := runtime.Connection{ID: "cpa", Provider: "cpa", APIInferenceType: "responses", BaseURL: "https://fixture.invalid/v1"}
+				policy := retry.DefaultPolicy()
+				policy.Backoff = retry.Backoff{}
+				record, err := runtime.Execute(context.Background(), router, runtime.Call{
+					ModelID: "agy/gemini-4-neon", CallType: runtime.CallTypeText, Messages: providerMessages("", "hi"), ReasoningEffort: "low",
+				}, retry.Config{Policy: policy}, runtime.Invocation{
+					Binding: runtime.ResolvedConnection{Connection: conn, Credential: runtime.Credential{APIKey: "synthetic"}},
+					Cache:   runtime.CacheOptions{Mode: cachekey.ModeOff},
+					CallID:  "call", TraceID: "trace",
+				})
+				if err == nil {
+					t.Fatal("expected stream failure")
+				}
+				var uncertain runtime.UnconfirmedError
+				if !errors.As(err, &uncertain) || !uncertain.InferenceUnconfirmed() {
+					t.Fatalf("expected InferenceUnconfirmed error, got %T: %v", err, err)
+				}
+				if dispatches.Load() != 1 || len(record.Attempts) != 1 || record.Attempts[0].Retryable {
+					t.Fatalf("ambiguous stream failure replayed: dispatches=%d attempts=%#v", dispatches.Load(), record.Attempts)
+				}
+			})
 		}
 	})
 }

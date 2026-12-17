@@ -50,7 +50,11 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				}
 				sources = append(sources, runtime.SearchSource{URL: stringValue(s["url"]), Title: stringValue(s["title"])})
 			}
-			hasResults, callResults := parseWebSearchCallResults(e, item)
+			var hasResults bool
+			var callResults []runtime.SearchCallResult
+			if prepared.includeResults {
+				hasResults, callResults = parseWebSearchCallResults(e, item)
+			}
 			e.addCallWithResults(runtime.NativeSearchCall(item), sources, hasResults, callResults)
 		}
 		if item["type"] == "search_results" {

@@ -85,6 +85,18 @@ func TestWebSearchRequestParitySchema(t *testing.T) {
 	if err := Validate("ResponseRequest", invalid); err == nil {
 		t.Fatal("annotations are only supported on output_text")
 	}
+	validResp := []byte(`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"q","sources":[{"type":"url","url":"https://example.test/a"}]},"results":[{"type":"text_result","url":"https://example.test/doc","title":"Docs","snippet":"Snippet"},{"type":"image_result","image_url":"https://example.test/img.png","image_width":640,"image_height":480}]},{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}],"output_text":"ok","parallel_tool_calls":true}`)
+	if err := Validate("Response", validResp); err != nil {
+		t.Fatalf("valid Response with web_search_call.results rejected: %v", err)
+	}
+	for _, bad := range []string{
+		`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","results":[{"type":"image_result","caption":"missing image_url"}]}],"output_text":"ok","parallel_tool_calls":true}`,
+		`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","results":[{"type":"video_result","url":"https://example.test/v"}]}],"output_text":"ok","parallel_tool_calls":true}`,
+	} {
+		if err := Validate("Response", []byte(bad)); err == nil {
+			t.Fatalf("invalid web_search_call.results accepted: %s", bad)
+		}
+	}
 }
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-600

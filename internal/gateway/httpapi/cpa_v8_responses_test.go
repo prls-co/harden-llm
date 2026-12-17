@@ -465,6 +465,17 @@ func TestGatewayGemini4NeonCarbonRoutes(t *testing.T) {
 			if w.Code != 502 || w.Header().Get("x-should-retry") != "false" || dispatches.Load() != before+1 {
 				t.Fatalf("interrupted stream replayed or omitted x-should-retry: status=%d hdr=%v dispatches=%d body=%s", w.Code, w.Header(), dispatches.Load()-before, w.Body.String())
 			}
+
+			// Downstream stream: true delivers valid OpenAPI response.completed SSE preserving model/usage.
+			mode = "ok"
+			sReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"stream-check","stream":true,"reasoning":{"effort":"low"},"harden":{"cache":"off","diagnostics":true}}`, tc.requested)))
+			sReq.Header.Set("Content-Type", "application/json")
+			sReq.Header.Set("Authorization", "Bearer "+proxyTestToken)
+			sW := httptest.NewRecorder()
+			handler.Handler().ServeHTTP(sW, sReq)
+			if sW.Code != 200 || !strings.Contains(sW.Header().Get("Content-Type"), "text/event-stream") || !strings.Contains(sW.Body.String(), `"type":"response.completed"`) {
+				t.Fatalf("downstream SSE failed for %s: status=%d hdr=%v body=%s", tc.requested, sW.Code, sW.Header(), sW.Body.String())
+			}
 		})
 	}
 }
@@ -546,6 +557,56 @@ func TestGatewayCPARetryAfterAndAuthUnavailableHeaders(t *testing.T) {
 	handler.Handler().ServeHTTP(w, req)
 	if w.Code != http.StatusGatewayTimeout || time.Since(start) >= 900*time.Millisecond {
 		t.Fatalf("deadline-clipped retry waited too long or wrong status: status=%d elapsed=%v body=%s", w.Code, time.Since(start), w.Body.String())
+	}
+
+	// Non-admission policy refusals (503 auth_unavailable without Retry-After, 429 insufficient_quota) fail fast without retry loops.
+	for _, tc := range []struct {
+		name       string
+		status     int
+		code       string
+		wantStatus int
+	}{
+		{"503 auth_unavailable without retry-after", http.StatusServiceUnavailable, "auth_unavailable", http.StatusBadGateway},
+		{"429 insufficient_quota", http.StatusTooManyRequests, "insufficient_quota", http.StatusTooManyRequests},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var policyCalls atomic.Int32
+			pUp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				policyCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				fmt.Fprintf(w, `{"error":{"code":%q,"message":"blocked"}}`, tc.code)
+			}))
+			defer pUp.Close()
+			pRoots := x509.NewCertPool()
+			pRoots.AddCert(pUp.Certificate())
+			pSvc, err := stateful.NewService(stateful.Config{
+				Client: stateful.ClientOptions{
+					Connections:       []hardenllm.Connection{{ID: "cpa", Provider: "cpa", Protocol: "responses", BaseURL: pUp.URL + "/v1", CacheDomain: "cpa-policy", APIKey: "synthetic"}},
+					DefaultConnection: "cpa",
+					EndpointPolicy: hardenllm.EndpointPolicy{
+						PrivateAllowedHosts: []string{"127.0.0.1"},
+						PrivateAllowlist:    []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+						TLSConfig:           &tls.Config{RootCAs: pRoots, MinVersion: tls.VersionTLS12},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pHandler, err := New(Config{APIKeys: []string{proxyTestToken}, Service: pSvc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-5.6-luna","input":"hi","harden":{"cache":"off","timeout_ms":5000,"recovery":{"maxAttempts":3,"retryOn":["rate_limit","server_error"],"jsonRepair":null,"rerun":null,"backoff":{"baseDelayMs":0,"maxDelayMs":0}}}}`))
+			pReq.Header.Set("Content-Type", "application/json")
+			pReq.Header.Set("Authorization", "Bearer "+proxyTestToken)
+			pW := httptest.NewRecorder()
+			pHandler.Handler().ServeHTTP(pW, pReq)
+			if pW.Code != tc.wantStatus || policyCalls.Load() != 1 || !strings.Contains(pW.Body.String(), `"code":"`+tc.code+`"`) {
+				t.Fatalf("policy refusal retried or wrong status: status=%d calls=%d body=%s", pW.Code, policyCalls.Load(), pW.Body.String())
+			}
+		})
 	}
 }
 

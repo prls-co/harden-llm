@@ -4,19 +4,24 @@ package stateful
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/prls-co/harden-llm/internal/providers"
-	"github.com/prls-co/harden-llm/internal/retry"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/internal/providers"
+	"github.com/prls-co/harden-llm/internal/retry"
 	"github.com/prls-co/harden-llm/stateful/batch"
 )
 
@@ -834,5 +839,55 @@ func TestGemini4PresetNamingConstraint(t *testing.T) {
 	}
 	if err := validateProfile(p, "definition"); err != nil {
 		t.Fatalf("valid CPA profile with agy/ modelId rejected: %v", err)
+	}
+}
+
+func TestProbeProfileUsesLowestReasoningEffort(t *testing.T) {
+	t.Parallel()
+	var gotPayload map[string]any
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_probe\",\"status\":\"completed\",\"model\":\"agy/gemini-4-neon\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n"))
+	}))
+	defer upstream.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	svc, err := NewService(Config{
+		Client: ClientOptions{
+			Connections: []hardenllm.Connection{{
+				ID: "cpa", Provider: "cpa", Protocol: "responses", BaseURL: upstream.URL + "/v1", APIKey: "synthetic",
+			}},
+			DefaultConnection: "cpa",
+			EndpointPolicy: hardenllm.EndpointPolicy{
+				PrivateAllowedHosts: []string{"127.0.0.1"},
+				PrivateAllowlist:    []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+				TLSConfig:           &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyRaw, _ := json.Marshal(hardenllm.DefaultRecoveryPolicy())
+	defRaw, _ := json.Marshal(Profile{
+		SchemaVersion: 4, Provider: "cpa", APIInferenceType: "responses", BaseURL: upstream.URL + "/v1",
+		ModelID: "agy/gemini-4-neon", DefaultOptions: map[string]any{"stream": true}, RecoveryPolicy: policyRaw,
+		ReasoningEffortMap: map[string]map[string]any{
+			"lowest":  {"reasoning": map[string]any{"effort": "low"}},
+			"middle":  {"reasoning": map[string]any{"effort": "medium"}},
+			"highest": {"reasoning": map[string]any{"effort": "xhigh"}},
+		},
+	})
+	resolved := ResolvedProfile{
+		ProfileDraft: ProfileDraft{Definition: defRaw},
+		Connection:   hardenllm.Connection{ID: "generation", Provider: "cpa", Protocol: "responses", BaseURL: upstream.URL + "/v1", APIKey: "synthetic"},
+	}
+	if err := svc.probeProfile(context.Background(), strings.Repeat("a", 64), resolved); err != nil {
+		t.Fatalf("probeProfile failed: %v", err)
+	}
+	reasoning, _ := gotPayload["reasoning"].(map[string]any)
+	if gotPayload["model"] != "agy/gemini-4-neon" || gotPayload["stream"] != true || reasoning["effort"] != "low" {
+		t.Fatalf("probeProfile payload did not apply lowest reasoning effort: %#v", gotPayload)
 	}
 }

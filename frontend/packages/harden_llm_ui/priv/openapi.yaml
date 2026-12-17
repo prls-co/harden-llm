@@ -2518,6 +2518,27 @@ components:
             reasoning_tokens: {type: integer}
           additionalProperties: true
       additionalProperties: true
+    ResponseSearchCallResult:
+      oneOf:
+        - type: object
+          required: [type]
+          properties:
+            type: {const: text_result}
+            url: {type: string, format: uri}
+            title: {type: string}
+            snippet: {type: string}
+          additionalProperties: false
+        - type: object
+          required: [type, image_url]
+          properties:
+            type: {const: image_result}
+            image_url: {type: string, format: uri}
+            thumbnail_url: {type: string, format: uri}
+            source_website_url: {type: string, format: uri}
+            caption: {type: string}
+            image_width: {type: integer, minimum: 0}
+            image_height: {type: integer, minimum: 0}
+          additionalProperties: false
     Response:
       description: Admitted ordinary response. Matching endpoints preserve native fields and output order. Harden supplies compatibility fields for sparse responses.
       type: object
@@ -2543,16 +2564,37 @@ components:
               content:
                 type: [array, 'null']
                 items: {type: object}
-            if: {required: [type], properties: {type: {const: reasoning}}}
-            then:
-              properties:
-                summary:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      type: {type: string}
-                      text: {type: string}
+            allOf:
+              - if: {required: [type], properties: {type: {const: reasoning}}}
+                then:
+                  properties:
+                    summary:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          type: {type: string}
+                          text: {type: string}
+              - if: {required: [type], properties: {type: {const: web_search_call}}}
+                then:
+                  properties:
+                    action:
+                      type: object
+                      properties:
+                        sources:
+                          type: array
+                          items:
+                            type: object
+                            required: [type, url]
+                            properties:
+                              type: {type: string}
+                              url: {type: string, format: uri}
+                            additionalProperties: true
+                      additionalProperties: true
+                    results:
+                      type: array
+                      maxItems: 64
+                      items: {$ref: '#/components/schemas/ResponseSearchCallResult'}
         output_text: {type: [string, 'null']}
         parallel_tool_calls: {type: boolean}
         usage: {type: [object, 'null']}

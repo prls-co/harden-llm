@@ -321,6 +321,10 @@ func TestRecoveryBoundaryClassification(t *testing.T) {
 		{name: "semantic parse is distinct", err: &ProviderError{Err: errors.New("invalid extracted model JSON"), Category: CategoryParse}, category: CategoryParse},
 		{name: "provider directive is exact code", err: &ProviderError{Err: errors.New("ordinary provider text"), Code: "provider_retry"}, category: CategoryProvider, retry: true},
 		{name: "lookalike directive is terminal", err: &ProviderError{Err: errors.New("provider_retry is mentioned in a prompt")}, category: CategoryOther},
+		{name: "429 insufficient_quota is non-retryable policy", err: &ProviderError{Status: 429, Code: "insufficient_quota"}, category: CategoryOther},
+		{name: "503 auth_unavailable without retry-after is non-retryable policy", err: &ProviderError{Status: 503, Code: "auth_unavailable"}, category: CategoryOther},
+		{name: "503 auth_unavailable with retry-after is retryable server", err: &ProviderError{Status: 503, Code: "auth_unavailable", RetryAfter: 3 * time.Second}, category: CategoryServer, retry: true},
+		{name: "429 billing_hard_limit_reached is non-retryable policy", err: &ProviderError{Status: 429, Code: "billing_hard_limit_reached"}, category: CategoryOther},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
