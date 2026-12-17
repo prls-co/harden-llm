@@ -45,7 +45,13 @@ Responses accepts `text.verbosity` alone or beside `text.format`. Ordinary Respo
 Responses accepts the `web_search`, `web_search_preview`,
 `web_search_preview_2025_03_11`, and `web_search_2025_08_26` tool types.
 Request `include: ["web_search_call.action.sources"]` to receive URL sources
-associated with individual search calls. Selecting a web-search tool requires a web-search declaration. A contradiction returns HTTP 400 naming `tool_choice` before search or inference. Other include values are rejected.
+associated with individual search calls, `include: ["web_search_call.results"]`
+to receive bounded `text_result` and `image_result` entries on native
+OpenAI/CPA Responses routes, or both together. Selecting a web-search tool
+requires a web-search declaration. A contradiction returns HTTP 400 naming
+`tool_choice` before search or inference. Other include values are rejected,
+and `web_search_call.results` is rejected on non-Responses routes, Perplexity
+`/agent`, and Jina fallback connections.
 OpenAI search tool options are forwarded to OpenAI; other upstreams accept only
 `type`, `search_context_size`, and `user_location` as ignored hints and reject
 other search options. Chat Completions accepts `web_search_options` with search
