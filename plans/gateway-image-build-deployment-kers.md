@@ -19,7 +19,7 @@
 
 ## Acceptance summary
 
-For `v0.2.2`, the [PR #193 release record](evidence/harden-llm/pr-193/production-release/receipt.json) ties successful release run `47283846043` attempt 1 to the gateway and worker image, verifies their running binaries and records the public HTTP and worker checks. The [active deployment specification](gateway-image-build-deployment-spec.md#2-artifact-and-production-identity) identifies the rollback checkpoint (`checkpoints/production-before-v0.2.2.json`).
+For `v0.2.3`, the [PR #199 release record](evidence/harden-llm/pr-199/production-release/receipt.json) ties successful release run `50348218869` attempt 1 to the gateway/worker and Phoenix web images, verifies the running gateway and worker binaries and records the public HTTP, worker poller and catalog checks. The [active deployment specification](gateway-image-build-deployment-spec.md#2-artifact-and-production-identity) identifies the rollback checkpoint (`checkpoints/production-before-v0.2.3.json`).
 
 All KERs must hold for the active local lifecycle. KER-IBD-008 is met by a
 non-executable compressed source bundle, not by leaving the retired workflow

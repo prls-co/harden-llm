@@ -203,7 +203,7 @@ result, err := client.Call(ctx, hardenllm.Request{
 })
 ```
 
-Install the tagged Go module with `go get github.com/prls-co/harden-llm@v0.2.2`.
+Install the tagged Go module with `go get github.com/prls-co/harden-llm@v0.2.3`.
 
 Read web citations from `Result.Search`. For a repaired answer, this field carries
 validated evidence from the generation that supplied the repair input. Older
