@@ -272,6 +272,74 @@ func TestIssue184CatalogSearchAndPricingCorrections(t *testing.T) {
 	}
 }
 
+func TestIssue195CPAGemini4Presets(t *testing.T) {
+	t.Parallel()
+	catalog, err := DefaultCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		modelID       string
+		highestEffort string
+	}{
+		{"CPA Gemini 4 Neon", "agy/gemini-4-neon", "xhigh"},
+		{"CPA Gemini 4 Carbon", "agy/gemini-4-carbon", "high"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if strings.Contains(tc.name, "/") {
+				t.Fatalf("preset name must be slash-free: %q", tc.name)
+			}
+			preset, exists := catalog[tc.name]
+			if !exists {
+				t.Fatalf("preset %q missing from catalog", tc.name)
+			}
+			profile, err := parseDefinition(preset.Definition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if profile.Provider != "cpa" || profile.APIInferenceType != "responses" || profile.ModelID != tc.modelID || preset.Binding.DeploymentUpstreamID != "cpa" {
+				t.Fatalf("unexpected profile metadata: %+v binding=%+v", profile, preset.Binding)
+			}
+			if profile.SupportsWebSearch == nil || *profile.SupportsWebSearch {
+				t.Fatalf("expected supportsWebSearch=false pending separate native search qualification: %+v", profile.SupportsWebSearch)
+			}
+			if profile.DefaultOptions["stream"] != true {
+				t.Fatalf("expected stream=true default on CPA Responses preset: %#v", profile.DefaultOptions)
+			}
+			var inputs profileInputs
+			if err := json.Unmarshal(preset.Inputs, &inputs); err != nil {
+				t.Fatal(err)
+			}
+			if inputs.ReasoningEffort != "lowest" || inputs.ModelID != tc.modelID {
+				t.Fatalf("unexpected preset inputs: %+v", inputs)
+			}
+			for _, lvl := range []struct{ key, want string }{
+				{"lowest", "low"},
+				{"middle", "medium"},
+				{"highest", tc.highestEffort},
+			} {
+				opts, err := profileOptions(profile, lvl.key, nil)
+				if err != nil {
+					t.Fatalf("profileOptions(%s): %v", lvl.key, err)
+				}
+				if !sameJSON(mustJSON(t, opts["reasoning"]), mustJSON(t, map[string]string{"effort": lvl.want})) {
+					t.Fatalf("%s reasoning = %#v, want effort=%q", lvl.key, opts["reasoning"], lvl.want)
+				}
+			}
+			// Empty pricing keeps cost accounting truthfully unknown even with reasoning tokens.
+			usage, err := accounting.CompleteUsage(100, 0, 0, 50, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cost, err := accounting.ResolveCost(usage, accounting.Pricing{}, nil)
+			if err != nil || cost.Status != accounting.CostUnknown {
+				t.Fatalf("empty pricing should stay truthfully unknown: cost=%+v err=%v", cost, err)
+			}
+		})
+	}
+}
+
 func mustJSON(t *testing.T, value any) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(value)
