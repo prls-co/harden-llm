@@ -56,13 +56,20 @@ func TestSearchProvenanceReferenceContract(t *testing.T) {
 	for _, body := range []string{
 		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable"}`,
 		`{"mode":"native","executed":true,"sources":[{"url":"https://example.test","title":"Source"}],"costStatus":"unavailable","calls":[{"id":"ws_1","status":"completed","action":{"type":"search","query":"q"},"sources":[{"url":"https://example.test","title":"Source"}]}],"citationTextSha256":"abcd","incomplete":true}`,
+		`{"mode":"native","executed":true,"sources":[{"url":"https://example.test","title":"Source"}],"costStatus":"unavailable","calls":[{"id":"ws_1","status":"completed","action":{"type":"search","query":"q"},"results":[{"type":"text_result","url":"https://docs.example/a","title":"Docs","snippet":"Snippet"},{"type":"image_result","imageUrl":"https://img.example/a.png","caption":"Bridge","imageWidth":640,"imageHeight":480}]}]}`,
 	} {
 		if err := Validate("ReferenceWebSearchResult", []byte(body)); err != nil {
 			t.Errorf("valid search evidence rejected: %v", err)
 		}
 	}
-	if err := Validate("ReferenceWebSearchResult", []byte(`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","unexpected":true}]}`)); err == nil {
-		t.Fatal("unknown call field accepted")
+	for _, invalid := range []string{
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","unexpected":true}]}`,
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","hasResults":true}]}`,
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","results":[{"type":"video_result"}]}]}`,
+	} {
+		if err := Validate("ReferenceWebSearchResult", []byte(invalid)); err == nil {
+			t.Fatalf("invalid search call accepted: %s", invalid)
+		}
 	}
 }
 
@@ -72,9 +79,30 @@ func TestWebSearchRequestParitySchema(t *testing.T) {
 	if err := Validate("ResponseRequest", body); err != nil {
 		t.Fatal(err)
 	}
+	for _, include := range []string{`["web_search_call.results"]`, `["web_search_call.action.sources","web_search_call.results"]`} {
+		req := []byte(`{"model":"fixture","input":"hello","tools":[{"type":"web_search"}],"include":` + include + `}`)
+		if err := Validate("ResponseRequest", req); err != nil {
+			t.Errorf("valid include %s rejected: %v", include, err)
+		}
+	}
+	if err := Validate("ResponseRequest", []byte(`{"model":"fixture","input":"hello","include":["reasoning.encrypted_content"]}`)); err == nil {
+		t.Fatal("unsupported include accepted")
+	}
 	invalid := []byte(`{"model":"fixture","input":[{"role":"user","content":[{"type":"input_text","text":"hello","annotations":[]}]}]}`)
 	if err := Validate("ResponseRequest", invalid); err == nil {
 		t.Fatal("annotations are only supported on output_text")
+	}
+	validResp := []byte(`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"q","sources":[{"type":"url","url":"https://example.test/a"}]},"results":[{"type":"text_result","url":"https://example.test/doc","title":"Docs","snippet":"Snippet"},{"type":"image_result","image_url":"https://example.test/img.png","image_width":640,"image_height":480}]},{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[]}]}],"output_text":"ok","parallel_tool_calls":true}`)
+	if err := Validate("Response", validResp); err != nil {
+		t.Fatalf("valid Response with web_search_call.results rejected: %v", err)
+	}
+	for _, bad := range []string{
+		`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","results":[{"type":"image_result","caption":"missing image_url"}]}],"output_text":"ok","parallel_tool_calls":true}`,
+		`{"id":"resp_1","object":"response","created_at":1,"status":"completed","model":"gpt-5.6-luna","output":[{"id":"ws_1","type":"web_search_call","status":"completed","results":[{"type":"video_result","url":"https://example.test/v"}]}],"output_text":"ok","parallel_tool_calls":true}`,
+	} {
+		if err := Validate("Response", []byte(bad)); err == nil {
+			t.Fatalf("invalid web_search_call.results accepted: %s", bad)
+		}
 	}
 }
 

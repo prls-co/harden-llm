@@ -50,7 +50,12 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 				}
 				sources = append(sources, runtime.SearchSource{URL: stringValue(s["url"]), Title: stringValue(s["title"])})
 			}
-			e.addCall(runtime.NativeSearchCall(item), sources)
+			var hasResults bool
+			var callResults []runtime.SearchCallResult
+			if prepared.includeResults {
+				hasResults, callResults = parseWebSearchCallResults(e, item)
+			}
+			e.addCallWithResults(runtime.NativeSearchCall(item), sources, hasResults, callResults)
 		}
 		if item["type"] == "search_results" {
 			result.Executed = true
@@ -161,4 +166,110 @@ func normalizeSearch(prepared preparedRequest, response map[string]any, assistan
 		e.addSource(stringValue(source), "")
 	}
 	return result
+}
+
+func parseWebSearchCallResults(e *searchEvidence, item map[string]any) (bool, []runtime.SearchCallResult) {
+	raw, present := item["results"]
+	if !present || raw == nil {
+		return false, nil
+	}
+	entries, ok := raw.([]any)
+	if !ok {
+		e.warn(runtime.SearchWarningMalformedMetadata)
+		return false, nil
+	}
+	results := make([]runtime.SearchCallResult, 0, len(entries))
+	for _, entryRaw := range entries {
+		entry, ok := entryRaw.(map[string]any)
+		if !ok {
+			e.warn(runtime.SearchWarningInvalidResult)
+			continue
+		}
+		kind := stringValue(entry["type"])
+		switch kind {
+		case runtime.SearchResultTypeText:
+			urlStr := strings.TrimSpace(stringValue(entry["url"]))
+			if urlStr != "" && !runtime.ValidSearchURL(urlStr) {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			titleRaw := strings.ToValidUTF8(stringValue(entry["title"]), "")
+			title := boundedWebSearchText(titleRaw, runtime.MaxSearchTitleBytes)
+			if title != titleRaw {
+				e.warn(runtime.SearchWarningResultTruncated)
+			}
+			snippetRaw := stringValue(entry["snippet"])
+			if snippetRaw == "" {
+				snippetRaw = stringValue(entry["text"])
+			}
+			if snippetRaw == "" {
+				snippetRaw = stringValue(entry["content"])
+			}
+			snippetRaw = strings.ToValidUTF8(snippetRaw, "")
+			snippet := boundedWebSearchText(snippetRaw, runtime.MaxSearchSnippetBytes)
+			if snippet != snippetRaw {
+				e.warn(runtime.SearchWarningResultTruncated)
+			}
+			if urlStr == "" && title == "" && snippet == "" {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			results = append(results, runtime.SearchCallResult{
+				Type:    runtime.SearchResultTypeText,
+				URL:     urlStr,
+				Title:   title,
+				Snippet: snippet,
+			})
+		case runtime.SearchResultTypeImage:
+			imageURL := strings.TrimSpace(stringValue(entry["image_url"]))
+			if !runtime.ValidSearchURL(imageURL) {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			thumbURL := strings.TrimSpace(stringValue(entry["thumbnail_url"]))
+			if thumbURL != "" && !runtime.ValidSearchURL(thumbURL) {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			sourceWebsiteURL := strings.TrimSpace(stringValue(entry["source_website_url"]))
+			if sourceWebsiteURL != "" && !runtime.ValidSearchURL(sourceWebsiteURL) {
+				e.warn(runtime.SearchWarningInvalidResult)
+				continue
+			}
+			captionRaw := strings.ToValidUTF8(stringValue(entry["caption"]), "")
+			caption := boundedWebSearchText(captionRaw, runtime.MaxSearchCaptionBytes)
+			if caption != captionRaw {
+				e.warn(runtime.SearchWarningResultTruncated)
+			}
+			var widthPtr, heightPtr *int
+			if rawW, hasW := entry["image_width"]; hasW && rawW != nil {
+				w, validW := searchIndex(rawW, false)
+				if !validW {
+					e.warn(runtime.SearchWarningInvalidResult)
+					continue
+				}
+				widthPtr = &w
+			}
+			if rawH, hasH := entry["image_height"]; hasH && rawH != nil {
+				h, validH := searchIndex(rawH, false)
+				if !validH {
+					e.warn(runtime.SearchWarningInvalidResult)
+					continue
+				}
+				heightPtr = &h
+			}
+			results = append(results, runtime.SearchCallResult{
+				Type:             runtime.SearchResultTypeImage,
+				ImageURL:         imageURL,
+				ThumbnailURL:     thumbURL,
+				SourceWebsiteURL: sourceWebsiteURL,
+				Caption:          caption,
+				ImageWidth:       widthPtr,
+				ImageHeight:      heightPtr,
+			})
+		default:
+			e.warn(runtime.SearchWarningUnsupportedResultType)
+		}
+	}
+	return true, results
 }

@@ -324,7 +324,15 @@ func (s *Service) probeProfile(ctx context.Context, hash string, resolved Resolv
 	}
 	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err = client.Call(bounded, hardenllm.Request{ModelID: definition.ModelID, CallType: hardenllm.CallTypeText, Messages: []hardenllm.Message{{Role: "user", Content: json.RawMessage(`"Reply with OK."`)}}, CacheMode: hardenllm.CacheModeOff, RecoveryPolicy: hardenllm.RecoveryPolicy{MaxAttempts: 1, RetryOn: []hardenllm.RecoveryCategory{}, Backoff: hardenllm.RecoveryBackoff{}}})
+	var probeOptions map[string]any
+	if lowest, ok := definition.ReasoningEffortMap["lowest"]; ok && len(lowest) > 0 {
+		// Probe at the lowest configured reasoning effort so thinking-heavy models
+		// (e.g. agy/gemini-4-neon) complete well inside the 10-second save probe budget.
+		if encoded, marshalErr := json.Marshal(lowest); marshalErr == nil {
+			_ = json.Unmarshal(encoded, &probeOptions)
+		}
+	}
+	_, err = client.Call(bounded, hardenllm.Request{ModelID: definition.ModelID, CallType: hardenllm.CallTypeText, Messages: []hardenllm.Message{{Role: "user", Content: json.RawMessage(`"Reply with OK."`)}}, ProviderOptions: probeOptions, CacheMode: hardenllm.CacheModeOff, RecoveryPolicy: hardenllm.RecoveryPolicy{MaxAttempts: 1, RetryOn: []hardenllm.RecoveryCategory{}, Backoff: hardenllm.RecoveryBackoff{}}})
 	if err != nil {
 		return &OperationError{Code: "profile_invalid", Message: "The candidate provider probe failed; no profile was saved.", cause: err}
 	}

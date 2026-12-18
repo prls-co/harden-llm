@@ -182,7 +182,7 @@ paths:
         Accepts string input or ordered text and function-call items. The API
         is stateless: `store` may be omitted or false, and server-side
         conversation fields are rejected. `include` supports
-        `web_search_call.action.sources`.
+        `web_search_call.action.sources` and `web_search_call.results`.
         The encoded request body is limited to 256 KiB. Streaming emits the
         completed hardened result using typed Responses events; it does not
         expose provisional provider output.
@@ -1092,6 +1092,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, maximum: 60000, description: Zero or omission selects
             the deployment maximum; a positive value may only lower it.}
@@ -1236,6 +1237,36 @@ components:
         testId: {type: string, maxLength: 256}
         sourceRevision: {type: string, maxLength: 256}
     ReferenceIdentifier: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$'}
+    ReferenceWebSearchInclude:
+      type: array
+      maxItems: 2
+      uniqueItems: true
+      items:
+        type: string
+        enum: [web_search_call.action.sources, web_search_call.results]
+      description: Optional Responses web-search evidence projections. Omission
+        preserves existing behavior.
+    ReferenceSearchCallResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {type: string, const: text_result}
+            url: {type: string, format: uri}
+            title: {type: string, maxLength: 1024}
+            snippet: {type: string, maxLength: 16384}
+        - type: object
+          additionalProperties: false
+          required: [type, imageUrl]
+          properties:
+            type: {type: string, const: image_result}
+            imageUrl: {type: string, format: uri}
+            thumbnailUrl: {type: string, format: uri}
+            sourceWebsiteUrl: {type: string, format: uri}
+            caption: {type: string, maxLength: 4096}
+            imageWidth: {type: integer, minimum: 0}
+            imageHeight: {type: integer, minimum: 0}
     ReferenceWebSearchResult:
       type: object
       additionalProperties: false
@@ -1252,7 +1283,7 @@ components:
         incomplete: {type: boolean}
         warnings:
           type: array
-          maxItems: 12
+          maxItems: 16
           uniqueItems: true
           description: Reasons optional search evidence was omitted. Nonempty warnings
             imply incomplete; a valid answer remains available. Unsupported types may
@@ -1262,7 +1293,8 @@ components:
             enum: [invalid_source, source_limit, invalid_call, call_limit,
               source_reference_limit, unsupported_source_type, invalid_citation,
               unsupported_citation_type, citation_text_unavailable, citation_limit,
-              malformed_metadata, entry_point_truncated]
+              malformed_metadata, entry_point_truncated, unsupported_result_type,
+              invalid_result, result_limit, result_truncated]
         citationTextSha256: {type: string}
         calls:
           type: array
@@ -1293,6 +1325,10 @@ components:
                   properties:
                     url: {type: string, format: uri}
                     title: {type: string}
+              results:
+                type: array
+                maxItems: 64
+                items: {$ref: '#/components/schemas/ReferenceSearchCallResult'}
         entryPointHtml: {type: string, maxLength: 32768, description: 'Provider search
             suggestions. Display only in a sandboxed iframe, never as trusted application
             HTML.'}
@@ -1660,6 +1696,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, minimum: 0, maximum: 60000, description: Zero or omission
             selects the deployment maximum; a positive value may only lower it.}
@@ -1875,6 +1912,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, minimum: 0, maximum: 60000, description: Zero or omission
             selects the deployment maximum; a positive value may only lower it.}
@@ -2358,7 +2396,7 @@ components:
             - {$ref: '#/components/schemas/ResponseSearchChoice'}
         include:
           type: array
-          items: {type: string, enum: [web_search_call.action.sources]}
+          items: {type: string, enum: [web_search_call.action.sources, web_search_call.results]}
         text:
           type: object
           properties:
@@ -2517,6 +2555,27 @@ components:
             reasoning_tokens: {type: integer}
           additionalProperties: true
       additionalProperties: true
+    ResponseSearchCallResult:
+      oneOf:
+        - type: object
+          required: [type]
+          properties:
+            type: {const: text_result}
+            url: {type: string, format: uri}
+            title: {type: string}
+            snippet: {type: string}
+          additionalProperties: false
+        - type: object
+          required: [type, image_url]
+          properties:
+            type: {const: image_result}
+            image_url: {type: string, format: uri}
+            thumbnail_url: {type: string, format: uri}
+            source_website_url: {type: string, format: uri}
+            caption: {type: string}
+            image_width: {type: integer, minimum: 0}
+            image_height: {type: integer, minimum: 0}
+          additionalProperties: false
     Response:
       description: Admitted ordinary response. Matching endpoints preserve native fields and output order. Harden supplies compatibility fields for sparse responses.
       type: object
@@ -2542,16 +2601,37 @@ components:
               content:
                 type: [array, 'null']
                 items: {type: object}
-            if: {required: [type], properties: {type: {const: reasoning}}}
-            then:
-              properties:
-                summary:
-                  type: array
-                  items:
-                    type: object
-                    properties:
-                      type: {type: string}
-                      text: {type: string}
+            allOf:
+              - if: {required: [type], properties: {type: {const: reasoning}}}
+                then:
+                  properties:
+                    summary:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          type: {type: string}
+                          text: {type: string}
+              - if: {required: [type], properties: {type: {const: web_search_call}}}
+                then:
+                  properties:
+                    action:
+                      type: object
+                      properties:
+                        sources:
+                          type: array
+                          items:
+                            type: object
+                            required: [type, url]
+                            properties:
+                              type: {type: string}
+                              url: {type: string, format: uri}
+                            additionalProperties: true
+                      additionalProperties: true
+                    results:
+                      type: array
+                      maxItems: 64
+                      items: {$ref: '#/components/schemas/ResponseSearchCallResult'}
         output_text: {type: [string, 'null']}
         parallel_tool_calls: {type: boolean}
         usage: {type: [object, 'null']}

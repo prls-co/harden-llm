@@ -194,20 +194,21 @@ func parseSaveProfile(input []byte) (SaveProfileInput, error) {
 }
 
 type profileInputs struct {
-	ModelID         string           `json:"modelId,omitempty"`
-	SystemPrompt    string           `json:"systemPrompt,omitempty"`
-	UserPrompt      string           `json:"userPrompt,omitempty"`
-	CallType        string           `json:"callType,omitempty"`
-	Schema          json.RawMessage  `json:"schema,omitempty"`
-	SchemaShorthand string           `json:"schemaShorthand,omitempty"`
-	ReasoningEffort string           `json:"reasoningEffort,omitempty"`
-	ProviderOptions map[string]any   `json:"providerOptions,omitempty"`
-	CacheMode       string           `json:"cacheMode,omitempty"`
-	WebSearch       bool             `json:"webSearch,omitempty"`
-	CacheVersion    string           `json:"cacheVersion,omitempty"`
-	TimeoutMS       int              `json:"timeoutMs,omitempty"`
-	RecoveryPolicy  json.RawMessage  `json:"recoveryPolicy,omitempty"`
-	Origin          hardenllm.Origin `json:"origin,omitempty"`
+	ModelID          string           `json:"modelId,omitempty"`
+	SystemPrompt     string           `json:"systemPrompt,omitempty"`
+	UserPrompt       string           `json:"userPrompt,omitempty"`
+	CallType         string           `json:"callType,omitempty"`
+	Schema           json.RawMessage  `json:"schema,omitempty"`
+	SchemaShorthand  string           `json:"schemaShorthand,omitempty"`
+	ReasoningEffort  string           `json:"reasoningEffort,omitempty"`
+	ProviderOptions  map[string]any   `json:"providerOptions,omitempty"`
+	CacheMode        string           `json:"cacheMode,omitempty"`
+	WebSearch        bool             `json:"webSearch,omitempty"`
+	WebSearchInclude []string         `json:"webSearchInclude,omitempty"`
+	CacheVersion     string           `json:"cacheVersion,omitempty"`
+	TimeoutMS        int              `json:"timeoutMs,omitempty"`
+	RecoveryPolicy   json.RawMessage  `json:"recoveryPolicy,omitempty"`
+	Origin           hardenllm.Origin `json:"origin,omitempty"`
 }
 
 func validateInputs(input json.RawMessage, definition Profile) error {
@@ -226,6 +227,9 @@ func validateInputs(input json.RawMessage, definition Profile) error {
 	}
 	if value.CacheMode != "" && value.CacheMode != "off" && value.CacheMode != "cache" && value.CacheMode != "refresh" {
 		return validationFailure("inputs.cacheMode", "Cache mode is unsupported.")
+	}
+	if _, _, valid := hardenllm.NormalizeWebSearchInclude(value.WebSearchInclude); !valid {
+		return validationFailure("inputs.webSearchInclude", "Web-search include value is unsupported.")
 	}
 	if len(value.Schema) > 0 {
 		var object map[string]any

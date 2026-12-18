@@ -89,6 +89,42 @@ defmodule HardenLlmUI.IndependentClientTest do
     ]
 
     for {schema, value} <- bad, do: refute(DiagnosticsWire.valid?(schema, value), schema)
+
+    assert DiagnosticsWire.valid?("ReferenceWebSearchResult", %{
+             "mode" => "native",
+             "executed" => true,
+             "costStatus" => "unavailable",
+             "sources" => [],
+             "calls" => [
+               %{
+                 "id" => "ws_1",
+                 "status" => "completed",
+                 "results" => [
+                   %{
+                     "type" => "text_result",
+                     "url" => "https://docs.example/a",
+                     "title" => "Docs",
+                     "snippet" => "Snippet"
+                   },
+                   %{
+                     "type" => "image_result",
+                     "imageUrl" => "https://img.example/a.png",
+                     "caption" => "Diagram",
+                     "imageWidth" => 640,
+                     "imageHeight" => 480
+                   }
+                 ]
+               }
+             ]
+           })
+
+    refute DiagnosticsWire.valid?("ReferenceWebSearchResult", %{
+             "mode" => "native",
+             "executed" => true,
+             "costStatus" => "unavailable",
+             "sources" => [],
+             "calls" => [%{"status" => "completed", "hasResults" => true}]
+           })
   end
 
   test "malformed success stays a safe protocol error and is never retried", %{fixture: f} do

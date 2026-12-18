@@ -225,6 +225,7 @@ func (plan recoveryPlan) prepare(ctx context.Context, stage recoveryStage, branc
 			call, binding = branch.call, branch.binding
 		}
 		call.WebSearch = false
+		call.WebSearchInclude = nil
 		if plan.baseCall.WebSearch {
 			call.WebSearchTool = nil
 			if len(call.Tools) == 0 && call.ToolChoice.Mode == "required" {

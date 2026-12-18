@@ -23,6 +23,7 @@ defmodule HardenLlmUI.ResponseComponents do
       |> assign(:input_id, assigns.input_id || "#{assigns.id}-input")
       |> assign(:output_id, assigns.output_id || "#{assigns.id}-output")
       |> assign(:sources, safe_sources(assigns.search))
+      |> assign(:raw_results, safe_raw_results(assigns.search))
       |> assign(:output_parts, output_parts(assigns.output, assigns.search))
       |> then(fn assigns ->
         assign(
@@ -83,6 +84,49 @@ defmodule HardenLlmUI.ResponseComponents do
                 "title"
               ] || source["url"]}</a>
             </aside>
+            <section
+              :if={@raw_results != []}
+              aria-label="Raw search results"
+              class="llm-result-search-results"
+            >
+              <div class="llm-result-search-results-heading">
+                Raw search results ({length(@raw_results)})
+              </div>
+              <ol class="llm-result-search-results-list">
+                <li :for={entry <- @raw_results} class="llm-result-search-result-item">
+                  <%= if entry.type == "image_result" do %>
+                    <a href={entry.image_url} target="_blank" rel="noopener noreferrer">
+                      {entry.caption || entry.image_url}
+                    </a>
+                    <span :if={entry.dimensions} class="llm-result-search-result-meta">
+                      ({entry.dimensions})
+                    </span>
+                    <a
+                      :if={entry.source_website_url}
+                      href={entry.source_website_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="llm-result-search-result-meta"
+                    >
+                      Source page
+                    </a>
+                  <% else %>
+                    <%= if entry.url do %>
+                      <a href={entry.url} target="_blank" rel="noopener noreferrer">
+                        {entry.title || entry.url}
+                      </a>
+                    <% else %>
+                      <span :if={entry.title} class="llm-result-search-result-title">
+                        {entry.title}
+                      </span>
+                    <% end %>
+                    <p :if={entry.snippet} class="llm-result-search-result-snippet">
+                      {entry.snippet}
+                    </p>
+                  <% end %>
+                </li>
+              </ol>
+            </section>
             <iframe
               :if={@search["entryPointHtml"]}
               title="Google Search suggestions"
@@ -151,18 +195,78 @@ defmodule HardenLlmUI.ResponseComponents do
 
   defp safe_sources(%{"sources" => sources}) when is_list(sources) do
     Enum.filter(sources, fn
-      %{"url" => url} when is_binary(url) ->
-        uri = URI.parse(url)
-
-        uri.scheme in ["https", "http"] and is_binary(uri.host) and uri.host != "" and
-          is_nil(uri.userinfo)
-
-      _ ->
-        false
+      %{"url" => url} when is_binary(url) -> safe_http_url?(url)
+      _ -> false
     end)
   end
 
   defp safe_sources(_), do: []
+
+  defp safe_http_url?(url) when is_binary(url) do
+    uri = URI.parse(url)
+
+    uri.scheme in ["https", "http"] and is_binary(uri.host) and uri.host != "" and
+      is_nil(uri.userinfo)
+  end
+
+  defp safe_http_url?(_), do: false
+
+  defp safe_raw_results(%{"calls" => calls}) when is_list(calls) do
+    calls
+    |> Enum.flat_map(fn
+      %{"results" => results} when is_list(results) -> results
+      _ -> []
+    end)
+    |> Enum.flat_map(&normalize_raw_result/1)
+  end
+
+  defp safe_raw_results(_), do: []
+
+  defp normalize_raw_result(%{"type" => "text_result"} = entry) do
+    url = if safe_http_url?(entry["url"]), do: entry["url"], else: nil
+    title = non_empty_string(entry["title"])
+    snippet = non_empty_string(entry["snippet"])
+
+    if url || title || snippet do
+      [%{type: "text_result", url: url, title: title, snippet: snippet}]
+    else
+      []
+    end
+  end
+
+  defp normalize_raw_result(%{"type" => "image_result", "imageUrl" => image_url} = entry) do
+    if safe_http_url?(image_url) do
+      source_page =
+        if safe_http_url?(entry["sourceWebsiteUrl"]), do: entry["sourceWebsiteUrl"], else: nil
+
+      dimensions =
+        case {entry["imageWidth"], entry["imageHeight"]} do
+          {w, h} when is_integer(w) and w >= 0 and is_integer(h) and h >= 0 -> "#{w}x#{h}"
+          _ -> nil
+        end
+
+      [
+        %{
+          type: "image_result",
+          image_url: image_url,
+          source_website_url: source_page,
+          caption: non_empty_string(entry["caption"]),
+          dimensions: dimensions
+        }
+      ]
+    else
+      []
+    end
+  end
+
+  defp normalize_raw_result(_), do: []
+
+  defp non_empty_string(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_empty_string(_), do: nil
 
   defp output_parts(output, %{"citations" => citations} = search)
        when is_binary(output) and is_list(citations) do

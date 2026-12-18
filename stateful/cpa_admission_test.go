@@ -4,19 +4,24 @@ package stateful
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
-	"github.com/prls-co/harden-llm/internal/providers"
-	"github.com/prls-co/harden-llm/internal/retry"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/internal/providers"
+	"github.com/prls-co/harden-llm/internal/retry"
 	"github.com/prls-co/harden-llm/stateful/batch"
 )
 
@@ -713,5 +718,176 @@ func TestCPAAdmissionPreservesNativeRoute(t *testing.T) {
 				t.Fatalf("managed route %s should permit native=%v", tc.name, tc.eligible)
 			}
 		})
+	}
+}
+
+func TestCPAAdmissionPolicyRestrictionCancellationAndIncomplete(t *testing.T) {
+	t.Parallel()
+	t.Run("503 auth_unavailable without Retry-After restricts pool and does not retry", func(t *testing.T) {
+		store := newAdmissionMemoryStore()
+		native := &admissionScriptNative{}
+		native.execute = func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+			return hardenllm.ProviderResult{ProviderDispatched: true}, &hardenllm.ProviderError{Status: 503, Code: "auth_unavailable"}
+		}
+		c := admissionTestClient(t, store, native)
+		req := admissionTestRequest()
+		req.RecoveryPolicy.MaxAttempts = 4
+		req.RecoveryPolicy.RetryOn = []hardenllm.RecoveryCategory{retry.CategoryServer, retry.CategoryRateLimit}
+		res, err := c.Call(context.Background(), req)
+		if err == nil || native.calls.Load() != 1 || len(res.Attempts) != 1 || len(store.observations) != 1 {
+			t.Fatalf("policy refusal should fail fast without retrying: calls=%d attempts=%d obs=%d err=%v", native.calls.Load(), len(res.Attempts), len(store.observations), err)
+		}
+		obs := store.observations[0]
+		if obs.Outcome.Kind != "policy" || obs.Outcome.Admission != "restricted" || !obs.LocalStopped {
+			t.Fatalf("unexpected observation: %#v", obs)
+		}
+	})
+
+	t.Run("503 auth_unavailable with Retry-After honors cooldown and recovers", func(t *testing.T) {
+		store := newAdmissionMemoryStore()
+		native := &admissionScriptNative{}
+		native.execute = func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+			if native.calls.Load() == 1 {
+				return hardenllm.ProviderResult{ProviderDispatched: true}, &hardenllm.ProviderError{Status: 503, Code: "auth_unavailable", RetryAfter: 10 * time.Millisecond}
+			}
+			return hardenllm.ProviderResult{Output: "OK", AssistantText: "OK", ProviderDispatched: true}, nil
+		}
+		c := admissionTestClient(t, store, native)
+		req := admissionTestRequest()
+		req.RecoveryPolicy.MaxAttempts = 3
+		req.RecoveryPolicy.RetryOn = []hardenllm.RecoveryCategory{retry.CategoryServer, retry.CategoryRateLimit}
+		res, err := c.Call(context.Background(), req)
+		if err != nil || res.Output != "OK" || native.calls.Load() != 2 || len(store.observations) != 2 {
+			t.Fatalf("cooldown retry did not recover cleanly: calls=%d obs=%d err=%v", native.calls.Load(), len(store.observations), err)
+		}
+		if store.observations[0].Outcome.Kind != "rejected" || store.observations[0].Outcome.Admission != "throttled" || store.observations[0].Outcome.RetryAfterMS != 10 {
+			t.Fatalf("first observation unexpected: %#v", store.observations[0])
+		}
+	})
+
+	t.Run("stream cancellation before and after first output settles unconfirmed and releases permit", func(t *testing.T) {
+		for _, afterOutput := range []bool{false, true} {
+			name := "before_first_output"
+			if afterOutput {
+				name = "after_first_output"
+			}
+			t.Run(name, func(t *testing.T) {
+				store := newAdmissionMemoryStore()
+				native := &admissionScriptNative{}
+				ctx, cancel := context.WithCancel(context.Background())
+				native.execute = func(execCtx context.Context, _ hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+					cancel()
+					r := hardenllm.ProviderResult{ProviderDispatched: true}
+					r.Stream.EventCount = 1
+					if afterOutput {
+						r.Stream.OutputBytes = 10
+						r.Stream.OutputCodePoints = 10
+					}
+					return r, execCtx.Err()
+				}
+				c := admissionTestClient(t, store, native)
+				req := admissionTestRequest()
+				req.RecoveryPolicy.MaxAttempts = 3
+				req.RecoveryPolicy.RetryOn = []hardenllm.RecoveryCategory{retry.CategoryNetwork, retry.CategoryServer}
+				res, err := c.Call(ctx, req)
+				if !errors.Is(err, context.Canceled) || native.calls.Load() != 1 || len(store.observations) != 1 {
+					t.Fatalf("canceled attempt unexpected: calls=%d obs=%d err=%v", native.calls.Load(), len(store.observations), err)
+				}
+				obs := store.observations[0]
+				if obs.Outcome.Kind != "unconfirmed" || !obs.LocalStopped || obs.Outcome.InputTokens != nil || res.Accounting.Provider.Usage.Status != "unavailable" {
+					t.Fatalf("canceled attempt did not settle unconfirmed with unknown usage: obs=%#v usage=%#v", obs, res.Accounting.Provider.Usage)
+				}
+			})
+		}
+	})
+
+	t.Run("response.incomplete settles failed without replay and releases permit", func(t *testing.T) {
+		store := newAdmissionMemoryStore()
+		native := &admissionScriptNative{}
+		native.execute = func(context.Context, hardenllm.PreparedOperation) (hardenllm.ProviderResult, error) {
+			return hardenllm.ProviderResult{ProviderDispatched: true}, &hardenllm.ProviderError{Code: "COMPLETION_INCOMPLETE", Category: retry.CategoryOther}
+		}
+		c := admissionTestClient(t, store, native)
+		req := admissionTestRequest()
+		req.RecoveryPolicy.MaxAttempts = 3
+		req.RecoveryPolicy.RetryOn = []hardenllm.RecoveryCategory{retry.CategoryNetwork, retry.CategoryServer, retry.CategoryRateLimit}
+		_, err := c.Call(context.Background(), req)
+		if err == nil || native.calls.Load() != 1 || len(store.observations) != 1 {
+			t.Fatalf("incomplete attempt replayed or missed settlement: calls=%d obs=%d err=%v", native.calls.Load(), len(store.observations), err)
+		}
+		obs := store.observations[0]
+		if obs.Outcome.Kind != "failed" || !obs.LocalStopped {
+			t.Fatalf("incomplete observation unexpected: %#v", obs)
+		}
+	})
+}
+
+func TestGemini4PresetNamingConstraint(t *testing.T) {
+	t.Parallel()
+	if err := validateProfileName("CPA agy/gemini-4-neon"); err == nil {
+		t.Fatal("slash in profile name must be rejected")
+	}
+	if err := validateProfileName("CPA Gemini 4 Neon"); err != nil {
+		t.Fatalf("slash-free profile name rejected: %v", err)
+	}
+	supports := true
+	policyRaw, _ := json.Marshal(hardenllm.DefaultRecoveryPolicy())
+	p := Profile{
+		SchemaVersion: 4, Provider: "cpa", APIInferenceType: "responses", BaseURL: "https://cpa.prls.co/v1",
+		ModelID: "agy/gemini-4-neon", DefaultOptions: map[string]any{"stream": true}, SupportsWebSearch: &supports, RecoveryPolicy: policyRaw,
+		ReasoningEffortMap: map[string]map[string]any{"lowest": {"reasoning": map[string]any{"effort": "low"}}},
+	}
+	if err := validateProfile(p, "definition"); err != nil {
+		t.Fatalf("valid CPA profile with agy/ modelId rejected: %v", err)
+	}
+}
+
+func TestProbeProfileUsesLowestReasoningEffort(t *testing.T) {
+	t.Parallel()
+	var gotPayload map[string]any
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_probe\",\"status\":\"completed\",\"model\":\"agy/gemini-4-neon\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"OK\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"output_tokens_details\":{\"reasoning_tokens\":0}}}}\n\n"))
+	}))
+	defer upstream.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	svc, err := NewService(Config{
+		Client: ClientOptions{
+			Connections: []hardenllm.Connection{{
+				ID: "cpa", Provider: "cpa", Protocol: "responses", BaseURL: upstream.URL + "/v1", APIKey: "synthetic",
+			}},
+			DefaultConnection: "cpa",
+			EndpointPolicy: hardenllm.EndpointPolicy{
+				PrivateAllowedHosts: []string{"127.0.0.1"},
+				PrivateAllowlist:    []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+				TLSConfig:           &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyRaw, _ := json.Marshal(hardenllm.DefaultRecoveryPolicy())
+	defRaw, _ := json.Marshal(Profile{
+		SchemaVersion: 4, Provider: "cpa", APIInferenceType: "responses", BaseURL: upstream.URL + "/v1",
+		ModelID: "agy/gemini-4-neon", DefaultOptions: map[string]any{"stream": true}, RecoveryPolicy: policyRaw,
+		ReasoningEffortMap: map[string]map[string]any{
+			"lowest":  {"reasoning": map[string]any{"effort": "low"}},
+			"middle":  {"reasoning": map[string]any{"effort": "medium"}},
+			"highest": {"reasoning": map[string]any{"effort": "xhigh"}},
+		},
+	})
+	resolved := ResolvedProfile{
+		ProfileDraft: ProfileDraft{Definition: defRaw},
+		Connection:   hardenllm.Connection{ID: "generation", Provider: "cpa", Protocol: "responses", BaseURL: upstream.URL + "/v1", APIKey: "synthetic"},
+	}
+	if err := svc.probeProfile(context.Background(), strings.Repeat("a", 64), resolved); err != nil {
+		t.Fatalf("probeProfile failed: %v", err)
+	}
+	reasoning, _ := gotPayload["reasoning"].(map[string]any)
+	if gotPayload["model"] != "agy/gemini-4-neon" || gotPayload["stream"] != true || reasoning["effort"] != "low" {
+		t.Fatalf("probeProfile payload did not apply lowest reasoning effort: %#v", gotPayload)
 	}
 }

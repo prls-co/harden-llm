@@ -123,7 +123,8 @@ func validateNativeSearchCalls(native map[string]any, rawProtocol string, search
 			continue
 		}
 		_, storedSources := objectValue(item["action"])["sources"]
-		if index == len(calls) || !NativeSearchCallMatches(calls[index], item) || storedSources {
+		_, storedResults := item["results"]
+		if index == len(calls) || !NativeSearchCallMatches(calls[index], item) || storedSources || storedResults {
 			return providerContractError("NATIVE_OUTPUT_INVALID", "native web search calls conflict with accepted evidence")
 		}
 		index++

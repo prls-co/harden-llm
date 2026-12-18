@@ -394,6 +394,190 @@
       "deploymentUpstreamId": "anthropic"
     }
   },
+  "CPA Gemini 4 Carbon": {
+    "name": "CPA Gemini 4 Carbon",
+    "definition": {
+      "schemaVersion": 4,
+      "provider": "cpa",
+      "apiInferenceType": "responses",
+      "baseUrl": "https://cpa.prls.co/v1",
+      "modelId": "agy/gemini-4-carbon",
+      "pricing": {},
+      "supportsTemperature": false,
+      "supportsContractedStructuredOutput": true,
+      "tokensParam": null,
+      "responsesTokensParam": "max_output_tokens",
+      "defaultOptions": {
+        "max_tokens": 16000,
+        "stream": true
+      },
+      "supportsWebSearch": false,
+      "recoveryPolicy": {
+        "maxAttempts": 4,
+        "retryOn": [
+          "network",
+          "rate_limit",
+          "server_error",
+          "empty_response",
+          "provider_retry"
+        ],
+        "jsonRepair": {
+          "initial": {
+            "source": "generation"
+          },
+          "escalation": {
+            "source": "generation"
+          }
+        },
+        "rerun": null,
+        "backoff": {
+          "baseDelayMs": 500,
+          "maxDelayMs": 8000
+        }
+      },
+      "reasoningEffortMap": {
+        "lowest": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "middle": {
+          "reasoning": {
+            "effort": "medium"
+          }
+        },
+        "highest": {
+          "reasoning": {
+            "effort": "high"
+          }
+        }
+      }
+    },
+    "inputs": {
+      "modelId": "agy/gemini-4-carbon",
+      "callType": "structured",
+      "systemPrompt": "You are a helpful assistant",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "joke": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "joke",
+          "explanation"
+        ],
+        "additionalProperties": false
+      },
+      "reasoningEffort": "lowest",
+      "providerOptions": {},
+      "cacheMode": "off",
+      "webSearch": false,
+      "timeoutMs": 60000,
+      "schemaShorthand": "{\n  \"joke\": \"string\",\n  \"explanation\": \"string\"\n}",
+      "userPrompt": "write a haiku joke"
+    },
+    "credentialBinding": {
+      "source": "deployment",
+      "deploymentUpstreamId": "cpa"
+    }
+  },
+  "CPA Gemini 4 Neon": {
+    "name": "CPA Gemini 4 Neon",
+    "definition": {
+      "schemaVersion": 4,
+      "provider": "cpa",
+      "apiInferenceType": "responses",
+      "baseUrl": "https://cpa.prls.co/v1",
+      "modelId": "agy/gemini-4-neon",
+      "pricing": {},
+      "supportsTemperature": false,
+      "supportsContractedStructuredOutput": true,
+      "tokensParam": null,
+      "responsesTokensParam": "max_output_tokens",
+      "defaultOptions": {
+        "max_tokens": 16000,
+        "stream": true
+      },
+      "supportsWebSearch": false,
+      "recoveryPolicy": {
+        "maxAttempts": 4,
+        "retryOn": [
+          "network",
+          "rate_limit",
+          "server_error",
+          "empty_response",
+          "provider_retry"
+        ],
+        "jsonRepair": {
+          "initial": {
+            "source": "generation"
+          },
+          "escalation": {
+            "source": "generation"
+          }
+        },
+        "rerun": null,
+        "backoff": {
+          "baseDelayMs": 500,
+          "maxDelayMs": 8000
+        }
+      },
+      "reasoningEffortMap": {
+        "lowest": {
+          "reasoning": {
+            "effort": "low"
+          }
+        },
+        "middle": {
+          "reasoning": {
+            "effort": "medium"
+          }
+        },
+        "highest": {
+          "reasoning": {
+            "effort": "xhigh"
+          }
+        }
+      }
+    },
+    "inputs": {
+      "modelId": "agy/gemini-4-neon",
+      "callType": "structured",
+      "systemPrompt": "You are a helpful assistant",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "joke": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "joke",
+          "explanation"
+        ],
+        "additionalProperties": false
+      },
+      "reasoningEffort": "lowest",
+      "providerOptions": {},
+      "cacheMode": "off",
+      "webSearch": false,
+      "timeoutMs": 60000,
+      "schemaShorthand": "{\n  \"joke\": \"string\",\n  \"explanation\": \"string\"\n}",
+      "userPrompt": "write a haiku joke"
+    },
+    "credentialBinding": {
+      "source": "deployment",
+      "deploymentUpstreamId": "cpa"
+    }
+  },
   "CPA GPT-5.6 Luna": {
     "name": "CPA GPT-5.6 Luna",
     "definition": {

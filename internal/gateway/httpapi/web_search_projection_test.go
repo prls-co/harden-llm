@@ -354,11 +354,11 @@ func TestResponsesSearchProjectionGeneratedIDsOnCache(t *testing.T) {
 	hit.CallID = "replay"
 	hit.ProjectionCallID = "producer"
 	hit.Cache.Served = true
-	a, err := responsesResponse("model", first, 1, false, false, false)
+	a, err := responsesResponse("model", first, 1, false, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := responsesResponse("model", hit, 2, false, false, false)
+	b, err := responsesResponse("model", hit, 2, false, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestResponsesSearchProjectionStatusEvents(t *testing.T) {
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			result := hardenllm.Result{CallID: "fixture", Output: "answer", Search: &hardenllm.SearchResult{Calls: []hardenllm.SearchCall{{ID: "ws_1", Status: tc.status}}}}
-			final, err := responsesResponse("model", result, 1, false, false, false)
+			final, err := responsesResponse("model", result, 1, false, false, false, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -491,7 +491,7 @@ func TestResponsesSearchProjectionRepairAndReplay(t *testing.T) {
 func TestResponsesSearchProjectionNoReportedSearch(t *testing.T) {
 	for _, search := range []*hardenllm.SearchResult{nil, {Mode: "native", Sources: []hardenllm.SearchSource{}, CostStatus: "unavailable"}} {
 		result := hardenllm.Result{CallID: "fixture", Output: "answer", Search: search}
-		got, err := responsesResponse("model", result, 1, false, true, false)
+		got, err := responsesResponse("model", result, 1, false, true, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -694,7 +694,7 @@ func TestResponsesSearchProjectionPublicGoAndDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, include := range []bool{false, true, false} {
-				r, err := responsesResponse("fixture", hit, 1, include, false, include)
+				r, err := responsesResponse("fixture", hit, 1, include, false, include, false)
 				if err != nil {
 					t.Fatal(err)
 				}

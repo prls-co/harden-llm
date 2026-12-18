@@ -162,24 +162,32 @@ func projectionCallID(result hardenllm.Result) string {
 	return result.CallID
 }
 
-func searchCallItems(result hardenllm.Result, includeSources bool) []any {
+func searchCallItems(result hardenllm.Result, includeSources, includeResults bool) []any {
 	items := []any{}
 	if result.Search == nil {
 		return items
 	}
 	for index := range result.Search.Calls {
-		items = append(items, searchCallItem(nil, result, index, includeSources))
+		items = append(items, searchCallItem(nil, result, index, includeSources, includeResults))
 	}
 	return items
 }
 
-// A search call owns its published identity and action fields. All other
-// provider extension keys stay with their original validated occurrence.
-func searchCallItem(original map[string]any, result hardenllm.Result, index int, includeSources bool) map[string]any {
+// A search call owns its published identity, action fields, and optional results.
+// All other provider extension keys stay with their original validated occurrence.
+func searchCallItem(original map[string]any, result hardenllm.Result, index int, includeSources, includeResults bool) map[string]any {
 	call := result.Search.Calls[index]
 	item := ownedObject(original)
 	item["id"] = outputItemID(call.ID, "ws", projectionCallID(result), index)
 	item["type"], item["status"] = "web_search_call", call.Status
+	delete(item, "results")
+	if includeResults && call.HasResults {
+		projected := make([]any, 0, len(call.Results))
+		for _, entry := range call.Results {
+			projected = append(projected, searchCallResultWire(entry))
+		}
+		item["results"] = projected
+	}
 	if call.Action == nil {
 		delete(item, "action")
 		return item
@@ -204,6 +212,39 @@ func searchCallItem(original map[string]any, result hardenllm.Result, index int,
 		action["sources"] = sources
 	}
 	return item
+}
+
+func searchCallResultWire(entry hardenllm.SearchCallResult) map[string]any {
+	if entry.Type == hardenllm.SearchResultTypeImage {
+		wire := map[string]any{"type": entry.Type, "image_url": entry.ImageURL}
+		if entry.ThumbnailURL != "" {
+			wire["thumbnail_url"] = entry.ThumbnailURL
+		}
+		if entry.SourceWebsiteURL != "" {
+			wire["source_website_url"] = entry.SourceWebsiteURL
+		}
+		if entry.Caption != "" {
+			wire["caption"] = entry.Caption
+		}
+		if entry.ImageWidth != nil {
+			wire["image_width"] = *entry.ImageWidth
+		}
+		if entry.ImageHeight != nil {
+			wire["image_height"] = *entry.ImageHeight
+		}
+		return wire
+	}
+	wire := map[string]any{"type": entry.Type}
+	if entry.URL != "" {
+		wire["url"] = entry.URL
+	}
+	if entry.Title != "" {
+		wire["title"] = entry.Title
+	}
+	if entry.Snippet != "" {
+		wire["snippet"] = entry.Snippet
+	}
+	return wire
 }
 
 func annotations(result hardenllm.Result, text string, shape func(hardenllm.SearchCitation) any) []any {
@@ -236,7 +277,7 @@ func chatCitation(c hardenllm.SearchCitation) any {
 	return map[string]any{"type": "url_citation", "url_citation": map[string]any{"start_index": c.StartIndex, "end_index": c.EndIndex, "url": c.URL, "title": c.Title}}
 }
 
-func responsesResponse(model string, result hardenllm.Result, created int64, diagnostics bool, parallelToolCalls bool, includeSources bool) (map[string]any, error) {
+func responsesResponse(model string, result hardenllm.Result, created int64, diagnostics bool, parallelToolCalls bool, includeSources, includeResults bool) (map[string]any, error) {
 	content, calls, err := outputContent(result)
 	if err != nil {
 		return nil, err
@@ -255,13 +296,13 @@ func responsesResponse(model string, result hardenllm.Result, created int64, dia
 		}
 	}
 	if items, ok := response["output"].([]any); ok {
-		items, err = completeNativeItems(slices.Clone(items), result, includeSources, content)
+		items, err = completeNativeItems(slices.Clone(items), result, includeSources, includeResults, content)
 		if err != nil {
 			return nil, err
 		}
 		response["output"] = items
 	} else {
-		output := searchCallItems(result, includeSources)
+		output := searchCallItems(result, includeSources, includeResults)
 		if content != "" || len(calls) == 0 {
 			output = append(output, responseMessage(result, content))
 		}
@@ -328,7 +369,7 @@ func materializeNativeText(items []any, text, aggregate string) string {
 	return text
 }
 
-func completeNativeItems(items []any, result hardenllm.Result, includeSources bool, text string) ([]any, error) {
+func completeNativeItems(items []any, result hardenllm.Result, includeSources, includeResults bool, text string) ([]any, error) {
 	// Only known message contents and function-call fields are changed below.
 	for i, raw := range items {
 		item, _ := raw.(map[string]any)
@@ -396,7 +437,7 @@ func completeNativeItems(items []any, result hardenllm.Result, includeSources bo
 			if result.Search == nil || callIndex >= len(result.Search.Calls) {
 				return nil, errors.New("missing search call evidence")
 			}
-			items[i] = searchCallItem(item, result, callIndex, includeSources)
+			items[i] = searchCallItem(item, result, callIndex, includeSources, includeResults)
 			callIndex++
 		}
 	}

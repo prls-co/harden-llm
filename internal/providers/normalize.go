@@ -129,8 +129,9 @@ func acceptedNativeResponse(prepared preparedRequest, response map[string]any, s
 				continue
 			}
 			searchIndex++
-			// Source inclusion is a delivery option. Validated sources live in Search.
+			// Source and result inclusion are delivery options. Validated evidence lives in Search.
 			delete(objectValue(item["action"]), "sources")
+			delete(item, "results")
 		}
 		kept = append(kept, raw)
 	}

@@ -80,6 +80,7 @@ type preparedRequest struct {
 	webSearch      *preparedWebSearch
 	searchMode     string
 	nativeResponse bool
+	includeResults bool
 }
 
 func (request preparedRequest) PermitsNativeResponse() bool { return request.nativeResponse }
@@ -126,6 +127,25 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 		return runtime.PreparedOperation{}, err
 	}
 	nativeSearch := nativeWebSearchEnabled(connection, call)
+	normalizedInclude, badInclude, validInclude := runtime.NormalizeWebSearchInclude(call.WebSearchInclude)
+	if !validInclude {
+		return runtime.PreparedOperation{}, &retry.ValidationError{Field: "include", Message: "unsupported include value: " + badInclude}
+	}
+	call.WebSearchInclude = normalizedInclude
+	includeResults := false
+	for _, item := range normalizedInclude {
+		if item == runtime.WebSearchIncludeResults {
+			includeResults = true
+		}
+	}
+	if !includeResults && hasIncludeValue(call.ProviderOptions["include"], runtime.WebSearchIncludeResults) {
+		includeResults = true
+	}
+	if includeResults {
+		if !(searchRequested(call) && nativeSearch && connection.APIInferenceType == "responses" && !strings.EqualFold(connection.Provider, "perplexity")) {
+			return runtime.PreparedOperation{}, &retry.ValidationError{Field: "include", Message: "web_search_call.results requires an upstream with native Responses web search"}
+		}
+	}
 	if searchRequested(call) && !(connection.APIInferenceType == "responses" && nativeSearch) && len(call.WebSearchTool) > 0 {
 		var tool map[string]json.RawMessage
 		if err := json.Unmarshal(call.WebSearchTool, &tool); err != nil {
@@ -183,7 +203,7 @@ func (router *Router) Prepare(ctx context.Context, connection runtime.Connection
 	request := preparedRequest{
 		url: requestURL, headers: headers, body: body, provider: provider, protocol: protocol,
 		callType: call.CallType, timeout: timeout, operation: operation,
-		webSearch: fallbackWebSearch(connection, call),
+		webSearch: fallbackWebSearch(connection, call), includeResults: includeResults,
 	}
 	if searchRequested(call) {
 		request.searchMode = "jina"
@@ -377,18 +397,24 @@ func (router *Router) Execute(ctx context.Context, operation runtime.PreparedOpe
 	}
 	if bodyFailure != nil {
 		if prepared.protocol == "openai.responses" {
-			if streamResponse, streamErr := collectResponsesEventStreamIfPresent(response.Header.Get("Content-Type"), body); streamResponse != nil {
-				partial, normalizeErr := normalizeDecodedResponse(prepared, streamResponse, &facts)
-				partial.ProviderDispatched = dispatched.Load()
-				partial.Stream = nonStreamingDiagnostics
-				clearProviderOutput(&partial)
+			if streamResponse, streamErr, streamDiag := collectResponsesEventStreamIfPresent(response.Header.Get("Content-Type"), body); streamResponse != nil || streamDiag.EventCount > 0 {
+				if streamResponse != nil {
+					partial, normalizeErr := normalizeDecodedResponse(prepared, streamResponse, &facts)
+					partial.ProviderDispatched = dispatched.Load()
+					partial.Stream = nonStreamingDiagnostics
+					clearProviderOutput(&partial)
+					if directiveErr := normalizeResponsesStreamReadError(err); directiveErr != nil {
+						return partial, preferAccountingFailure(normalizeErr, directiveErr)
+					}
+					if streamErr != nil {
+						return partial, preferAccountingFailure(normalizeErr, streamErr)
+					}
+					return partial, preferAccountingFailure(normalizeErr, unconfirmedStreamError{error: bodyFailure})
+				}
 				if directiveErr := normalizeResponsesStreamReadError(err); directiveErr != nil {
-					return partial, preferAccountingFailure(normalizeErr, directiveErr)
+					return runtime.ProviderResult{Accounting: emptyProviderLedger(), ProviderDispatched: dispatched.Load(), Stream: nonStreamingDiagnostics}, directiveErr
 				}
-				if streamErr != nil {
-					return partial, preferAccountingFailure(normalizeErr, streamErr)
-				}
-				return partial, preferAccountingFailure(normalizeErr, bodyFailure)
+				return runtime.ProviderResult{Accounting: emptyProviderLedger(), ProviderDispatched: dispatched.Load(), Stream: nonStreamingDiagnostics}, unconfirmedStreamError{error: bodyFailure}
 			}
 			if streamErr := normalizeResponsesStreamReadError(err); streamErr != nil {
 				return runtime.ProviderResult{Accounting: emptyProviderLedger(), ProviderDispatched: dispatched.Load(), Stream: nonStreamingDiagnostics}, streamErr
@@ -506,11 +532,29 @@ func clearProviderOutput(result *runtime.ProviderResult) {
 	result.Output, result.Search, result.NativeResponse = nil, nil, nil
 }
 
-func collectResponsesEventStreamIfPresent(contentType string, body []byte) (map[string]any, error) {
+func collectResponsesEventStreamIfPresent(contentType string, body []byte) (map[string]any, error, runtime.StreamDiagnostics) {
 	if !isEventStream(contentType, body) {
-		return nil, nil
+		return nil, nil, runtime.StreamDiagnostics{}
 	}
-	return collectResponsesEventStream(body)
+	return collectResponsesEventStreamReaderContextWithProgress(context.Background(), context.Background(), bytes.NewReader(body), int64(len(body)), nil, true)
+}
+
+func hasIncludeValue(raw any, target string) bool {
+	switch values := raw.(type) {
+	case []string:
+		for _, v := range values {
+			if v == target {
+				return true
+			}
+		}
+	case []any:
+		for _, v := range values {
+			if s, ok := v.(string); ok && s == target {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func classifyResolutionError(err error) (retry.Category, string) {
@@ -606,9 +650,20 @@ func requestTimeout(options map[string]any) (time.Duration, error) {
 }
 
 func isEventStream(contentType string, body []byte) bool {
-	return isEventStreamContentType(contentType) ||
-		bytes.HasPrefix(bytes.TrimSpace(body), []byte("data:"))
+	if isEventStreamContentType(contentType) {
+		return true
+	}
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("data:")) || bytes.HasPrefix(trimmed, []byte("event:"))
 }
+
+// unconfirmedStreamError preserves the underlying ProviderError classification
+// while marking a stream interrupted after provider events as unconfirmed so
+// core retry loops cannot silently replay ambiguous inference.
+type unconfirmedStreamError struct{ error }
+
+func (e unconfirmedStreamError) Unwrap() error              { return e.error }
+func (e unconfirmedStreamError) InferenceUnconfirmed() bool { return true }
 
 func isEventStreamContentType(contentType string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "text/event-stream")
@@ -719,7 +774,11 @@ func collectResponsesEventStreamReaderContextWithProgress(parent, local context.
 			}
 			diagnostics.TerminalState = "failed"
 			publish()
-			return true, normalizeResponsesStreamError(event)
+			streamErr := normalizeResponsesStreamError(event)
+			if cls := retry.Classify(streamErr, retry.DefaultPolicy()); diagnostics.OutputBytes > 0 && cls.Retryable && cls.Category != retry.CategoryProvider {
+				streamErr = unconfirmedStreamError{error: streamErr}
+			}
+			return true, streamErr
 		}
 		publish()
 		return false, nil
@@ -766,7 +825,11 @@ func collectResponsesEventStreamReaderContextWithProgress(parent, local context.
 				diagnostics.TerminalState = "missing"
 				captureTransportFailure(&diagnostics, parent, readErr, "response_stream")
 				publish()
-				return observed, &retry.ProviderError{Err: errors.New("provider response stream ended before completion"), Code: "STREAM_TERMINAL_REQUIRED", Category: retry.CategoryNetwork}, diagnostics
+				var streamErr error = &retry.ProviderError{Err: errors.New("provider response stream ended before completion"), Code: "STREAM_TERMINAL_REQUIRED", Category: retry.CategoryNetwork}
+				if diagnostics.EventCount > 0 {
+					streamErr = unconfirmedStreamError{error: streamErr}
+				}
+				return observed, streamErr, diagnostics
 			}
 			diagnostics.TerminalState = "missing"
 			captureTransportFailure(&diagnostics, parent, readErr, "response_stream")
@@ -775,12 +838,20 @@ func collectResponsesEventStreamReaderContextWithProgress(parent, local context.
 				return observed, parentErr, diagnostics
 			}
 			if localErr := local.Err(); localErr != nil {
-				return observed, normalizeTransportError(parent, local, localErr), diagnostics
+				err := normalizeTransportError(parent, local, localErr)
+				if diagnostics.EventCount > 0 {
+					err = unconfirmedStreamError{error: err}
+				}
+				return observed, err, diagnostics
 			}
 			if directiveErr := normalizeResponsesStreamReadError(readErr); directiveErr != nil {
 				return observed, directiveErr, diagnostics
 			}
-			return observed, normalizeTransportError(parent, local, readErr), diagnostics
+			transportErr := normalizeTransportError(parent, local, readErr)
+			if diagnostics.EventCount > 0 {
+				transportErr = unconfirmedStreamError{error: transportErr}
+			}
+			return observed, transportErr, diagnostics
 		}
 	}
 }

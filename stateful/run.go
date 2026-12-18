@@ -14,21 +14,22 @@ import (
 )
 
 type RunInput struct {
-	ProfileID       string                         `json:"profileId"`
-	ModelID         string                         `json:"modelId,omitempty"`
-	SystemPrompt    string                         `json:"systemPrompt,omitempty"`
-	UserPrompt      string                         `json:"userPrompt"`
-	CallType        hardenllm.CallType             `json:"callType"`
-	Schema          json.RawMessage                `json:"schema,omitempty"`
-	ReasoningEffort string                         `json:"reasoningEffort,omitempty"`
-	WebSearch       bool                           `json:"webSearch,omitempty"`
-	ProviderOptions map[string]any                 `json:"providerOptions,omitempty"`
-	CacheMode       hardenllm.CacheMode            `json:"cacheMode,omitempty"`
-	CacheVersion    string                         `json:"cacheVersion,omitempty"`
-	TimeoutMS       int                            `json:"timeoutMs,omitempty"`
-	RecoveryPolicy  json.RawMessage                `json:"recoveryPolicy"`
-	Origin          hardenllm.Origin               `json:"origin,omitempty"`
-	Progress        chan<- hardenllm.ProgressEvent `json:"-"`
+	ProfileID        string                         `json:"profileId"`
+	ModelID          string                         `json:"modelId,omitempty"`
+	SystemPrompt     string                         `json:"systemPrompt,omitempty"`
+	UserPrompt       string                         `json:"userPrompt"`
+	CallType         hardenllm.CallType             `json:"callType"`
+	Schema           json.RawMessage                `json:"schema,omitempty"`
+	ReasoningEffort  string                         `json:"reasoningEffort,omitempty"`
+	WebSearch        bool                           `json:"webSearch,omitempty"`
+	WebSearchInclude []string                       `json:"webSearchInclude,omitempty"`
+	ProviderOptions  map[string]any                 `json:"providerOptions,omitempty"`
+	CacheMode        hardenllm.CacheMode            `json:"cacheMode,omitempty"`
+	CacheVersion     string                         `json:"cacheVersion,omitempty"`
+	TimeoutMS        int                            `json:"timeoutMs,omitempty"`
+	RecoveryPolicy   json.RawMessage                `json:"recoveryPolicy"`
+	Origin           hardenllm.Origin               `json:"origin,omitempty"`
+	Progress         chan<- hardenllm.ProgressEvent `json:"-"`
 	// Ready is an internal admission signal used by the request-bound SSE
 	// writer. It is never serialized and is sent exactly once before provider
 	// execution/cache lookup begins.
@@ -239,7 +240,7 @@ func validateRunInput(input RunInput) error {
 	if data, err := json.Marshal(input.ProviderOptions); err != nil || len(data) > 32<<10 {
 		return validationFailure("providerOptions", "Request options exceed the 32 KiB JSON bound.")
 	}
-	values := profileInputs{ModelID: input.ModelID, SystemPrompt: input.SystemPrompt, UserPrompt: input.UserPrompt, CallType: string(input.CallType), Schema: input.Schema, ReasoningEffort: input.ReasoningEffort, ProviderOptions: input.ProviderOptions, CacheMode: string(input.CacheMode), CacheVersion: input.CacheVersion, WebSearch: input.WebSearch, TimeoutMS: input.TimeoutMS, RecoveryPolicy: input.RecoveryPolicy, Origin: input.Origin}
+	values := profileInputs{ModelID: input.ModelID, SystemPrompt: input.SystemPrompt, UserPrompt: input.UserPrompt, CallType: string(input.CallType), Schema: input.Schema, ReasoningEffort: input.ReasoningEffort, ProviderOptions: input.ProviderOptions, CacheMode: string(input.CacheMode), CacheVersion: input.CacheVersion, WebSearch: input.WebSearch, WebSearchInclude: input.WebSearchInclude, TimeoutMS: input.TimeoutMS, RecoveryPolicy: input.RecoveryPolicy, Origin: input.Origin}
 	data, err := json.Marshal(values)
 	if err != nil {
 		return validationFailure("run", "Run inputs must be JSON safe.")

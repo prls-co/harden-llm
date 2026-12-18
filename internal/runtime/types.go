@@ -142,15 +142,16 @@ type Call struct {
 	// the selected connection and credential as separate arguments.
 	Connections map[string]ResolvedConnection
 
-	ModelID         string
-	Messages        []Message
-	CallType        string
-	Schema          json.RawMessage
-	Tools           []FunctionTool
-	ToolChoice      ToolChoice
-	ReasoningEffort string
-	WebSearch       bool
-	WebSearchTool   json.RawMessage
+	ModelID          string
+	Messages         []Message
+	CallType         string
+	Schema           json.RawMessage
+	Tools            []FunctionTool
+	ToolChoice       ToolChoice
+	ReasoningEffort  string
+	WebSearch        bool
+	WebSearchTool    json.RawMessage
+	WebSearchInclude []string
 	// SearchMemo is owned by one logical call and shared by retries and repairs.
 	SearchMemo *sync.Map
 	// OrdinaryOptions retains the caller's wire format across all attempts.
