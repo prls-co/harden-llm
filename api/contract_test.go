@@ -56,13 +56,20 @@ func TestSearchProvenanceReferenceContract(t *testing.T) {
 	for _, body := range []string{
 		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable"}`,
 		`{"mode":"native","executed":true,"sources":[{"url":"https://example.test","title":"Source"}],"costStatus":"unavailable","calls":[{"id":"ws_1","status":"completed","action":{"type":"search","query":"q"},"sources":[{"url":"https://example.test","title":"Source"}]}],"citationTextSha256":"abcd","incomplete":true}`,
+		`{"mode":"native","executed":true,"sources":[{"url":"https://example.test","title":"Source"}],"costStatus":"unavailable","calls":[{"id":"ws_1","status":"completed","action":{"type":"search","query":"q"},"results":[{"type":"text_result","url":"https://docs.example/a","title":"Docs","snippet":"Snippet"},{"type":"image_result","imageUrl":"https://img.example/a.png","caption":"Bridge","imageWidth":640,"imageHeight":480}]}]}`,
 	} {
 		if err := Validate("ReferenceWebSearchResult", []byte(body)); err != nil {
 			t.Errorf("valid search evidence rejected: %v", err)
 		}
 	}
-	if err := Validate("ReferenceWebSearchResult", []byte(`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","unexpected":true}]}`)); err == nil {
-		t.Fatal("unknown call field accepted")
+	for _, invalid := range []string{
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","unexpected":true}]}`,
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","hasResults":true}]}`,
+		`{"mode":"native","executed":true,"sources":[],"costStatus":"unavailable","calls":[{"status":"completed","results":[{"type":"video_result"}]}]}`,
+	} {
+		if err := Validate("ReferenceWebSearchResult", []byte(invalid)); err == nil {
+			t.Fatalf("invalid search call accepted: %s", invalid)
+		}
 	}
 }
 

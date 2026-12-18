@@ -610,6 +610,114 @@ func TestGatewayCPARetryAfterAndAuthUnavailableHeaders(t *testing.T) {
 	}
 }
 
+func TestReferenceRunWebSearchResultsProjection(t *testing.T) {
+	t.Parallel()
+	var lastInclude []any
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		lastInclude = asSlice(req["include"])
+		w.Header().Set("Content-Type", "text/event-stream")
+		resp := map[string]any{
+			"id": "resp_ref_search", "object": "response", "created_at": 1700000000, "status": "completed", "model": "gpt-5.6-luna",
+			"output": []any{
+				map[string]any{
+					"id": "ws_1", "type": "web_search_call", "status": "completed",
+					"action": map[string]any{"type": "search", "query": "docs", "sources": []any{map[string]any{"type": "url", "url": "https://sources.example/s"}}},
+					"results": []any{
+						map[string]any{"type": "text_result", "url": "https://text.example/doc", "title": "Docs", "snippet": "Bounded snippet"},
+						map[string]any{"type": "image_result", "image_url": "https://img.example/a.png", "caption": "Diagram", "image_width": 800, "image_height": 600},
+					},
+				},
+				map[string]any{
+					"id": "msg_1", "type": "message", "status": "completed", "role": "assistant",
+					"content": []any{map[string]any{
+						"type": "output_text", "text": "See docs.",
+						"annotations": []any{map[string]any{"type": "url_citation", "url": "https://cite.example/c", "title": "Cite", "start_index": 4, "end_index": 8}},
+					}},
+				},
+			},
+			"usage": map[string]any{"input_tokens": 50, "output_tokens": 10},
+		}
+		ev, _ := json.Marshal(map[string]any{"type": "response.completed", "response": resp})
+		_, _ = w.Write([]byte("event: response.completed\ndata: " + string(ev) + "\n\n"))
+	}))
+	defer upstream.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(upstream.Certificate())
+	preset := stateful.Preset{
+		Name: "CPA Search Preset",
+		Definition: json.RawMessage(fmt.Sprintf(`{
+			"schemaVersion":4,"provider":"cpa","apiInferenceType":"responses","baseUrl":%q,"modelId":"gpt-5.6-luna",
+			"pricing":{},"supportsTemperature":false,"supportsContractedStructuredOutput":true,"tokensParam":null,"responsesTokensParam":"max_output_tokens",
+			"defaultOptions":{"stream":true},"supportsWebSearch":true,
+			"recoveryPolicy":{"maxAttempts":1,"retryOn":[],"jsonRepair":null,"rerun":null,"backoff":{"baseDelayMs":0,"maxDelayMs":0}}
+		}`, upstream.URL+"/v1")),
+		Inputs:  json.RawMessage(`{"modelId":"gpt-5.6-luna","callType":"text","userPrompt":"hi"}`),
+		Binding: stateful.ProfileCredentialBinding{Source: "deployment", DeploymentUpstreamID: "cpa"},
+	}
+	svc, err := stateful.NewService(stateful.Config{
+		Presets: stateful.Catalog{"CPA Search Preset": preset},
+		Client: stateful.ClientOptions{
+			Connections:       []hardenllm.Connection{{ID: "cpa", Provider: "cpa", Protocol: "responses", BaseURL: upstream.URL + "/v1", CacheDomain: "ref-search", APIKey: "synthetic", SupportsWebSearch: true}},
+			DefaultConnection: "cpa",
+			EndpointPolicy: hardenllm.EndpointPolicy{
+				PrivateAllowedHosts: []string{"127.0.0.1"},
+				PrivateAllowlist:    []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")},
+				TLSConfig:           &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := New(Config{APIKeys: []string{proxyTestToken}, Service: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	postRun := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/run", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+proxyTestToken)
+		w := httptest.NewRecorder()
+		handler.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	// Default run omits raw results and validates strictly against RunEnvelope.
+	wDefault := postRun(`{"profileId":"CPA Search Preset","userPrompt":"hi","callType":"text","webSearch":true,"cacheMode":"off","recoveryPolicy":{"maxAttempts":1,"retryOn":[],"jsonRepair":null,"rerun":null,"backoff":{"baseDelayMs":0,"maxDelayMs":0}}}`)
+	if wDefault.Code != http.StatusOK {
+		t.Fatalf("default run HTTP %d: %s", wDefault.Code, wDefault.Body.String())
+	}
+	if err := api.Validate("RunEnvelope", wDefault.Body.Bytes()); err != nil {
+		t.Fatalf("default RunEnvelope invalid: %v", err)
+	}
+	if strings.Contains(wDefault.Body.String(), `"Bounded snippet"`) || strings.Contains(wDefault.Body.String(), `"hasResults"`) {
+		t.Fatalf("default run leaked results or hasResults: %s", wDefault.Body.String())
+	}
+
+	// Opt-in webSearchInclude retains bounded text_result & image_result and stays OpenAPI valid.
+	wOptIn := postRun(`{"profileId":"CPA Search Preset","userPrompt":"hi","callType":"text","webSearch":true,"webSearchInclude":["web_search_call.action.sources","web_search_call.results"],"cacheMode":"off","recoveryPolicy":{"maxAttempts":1,"retryOn":[],"jsonRepair":null,"rerun":null,"backoff":{"baseDelayMs":0,"maxDelayMs":0}}}`)
+	if wOptIn.Code != http.StatusOK {
+		t.Fatalf("opt-in run HTTP %d: %s", wOptIn.Code, wOptIn.Body.String())
+	}
+	if err := api.Validate("RunEnvelope", wOptIn.Body.Bytes()); err != nil {
+		t.Fatalf("opt-in RunEnvelope invalid: %v\nbody=%s", err, wOptIn.Body.String())
+	}
+	if len(lastInclude) != 2 || lastInclude[0] != "web_search_call.action.sources" || lastInclude[1] != "web_search_call.results" {
+		t.Fatalf("upstream include unexpected: %#v", lastInclude)
+	}
+	if !strings.Contains(wOptIn.Body.String(), `"Bounded snippet"`) || !strings.Contains(wOptIn.Body.String(), `"imageUrl":"https://img.example/a.png"`) || strings.Contains(wOptIn.Body.String(), `"hasResults"`) {
+		t.Fatalf("opt-in run missing results or leaked hasResults: %s", wOptIn.Body.String())
+	}
+
+	// webSearchInclude without webSearch enabled is rejected with HTTP 400.
+	wBad := postRun(`{"profileId":"CPA Search Preset","userPrompt":"hi","callType":"text","webSearch":false,"webSearchInclude":["web_search_call.results"],"cacheMode":"off","recoveryPolicy":{"maxAttempts":1,"retryOn":[],"jsonRepair":null,"rerun":null,"backoff":{"baseDelayMs":0,"maxDelayMs":0}}}`)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when webSearch is false, got %d: %s", wBad.Code, wBad.Body.String())
+	}
+}
+
 type lockedWriter struct {
 	mu  *sync.Mutex
 	buf *bytes.Buffer

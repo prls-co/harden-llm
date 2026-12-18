@@ -53,6 +53,7 @@ defmodule HardenLlmWeb.WorkspaceLive do
     "callType" => "structured",
     "cacheMode" => "cache",
     "webSearch" => false,
+    "includeSearchResults" => false,
     "reasoningEffort" => "lowest",
     "reasoningByProfile" => %{},
     "ui" => @default_ui
@@ -280,6 +281,7 @@ defmodule HardenLlmWeb.WorkspaceLive do
       |> Map.put_new("recoveryPolicy", hydration.recovery_policy_default)
       |> Map.update("cacheMode", "cache", &normalize_cache_mode/1)
       |> Map.update("webSearch", false, &truthy?/1)
+      |> Map.update("includeSearchResults", false, &truthy?/1)
       |> Map.put("ui", normalize_ui((hydration.state || %{})["ui"]))
       |> normalize_response_state()
 
@@ -2039,6 +2041,9 @@ defmodule HardenLlmWeb.WorkspaceLive do
       "recoveryPolicy" => ProfileWidgetState.serialize_recovery_policy(request["recoveryPolicy"]),
       "cacheMode" => normalize_cache_mode(request["cacheMode"]),
       "webSearch" => truthy?(request["webSearch"]),
+      "includeSearchResults" =>
+        is_list(request["webSearchInclude"]) and
+          "web_search_call.results" in request["webSearchInclude"],
       "ui" => normalize_ui(ui)
     }
   end
@@ -2177,6 +2182,16 @@ defmodule HardenLlmWeb.WorkspaceLive do
       "webSearch" => truthy?(params["webSearch"])
     }
 
+    payload =
+      if truthy?(params["webSearch"]) and truthy?(params["includeSearchResults"]) do
+        Map.put(payload, "webSearchInclude", [
+          "web_search_call.action.sources",
+          "web_search_call.results"
+        ])
+      else
+        payload
+      end
+
     payload = put_optional(payload, "modelId", params["modelId"])
     payload = put_optional(payload, "systemPrompt", params["systemPrompt"])
     payload = put_reasoning_effort(payload, params["reasoningEffort"], profiles, profile_id)
@@ -2228,6 +2243,7 @@ defmodule HardenLlmWeb.WorkspaceLive do
       "recoveryPolicy" => ProfileWidgetState.serialize_recovery_policy(params["recoveryPolicy"]),
       "cacheMode" => normalize_cache_mode(params["cacheMode"]),
       "webSearch" => truthy?(params["webSearch"]),
+      "includeSearchResults" => truthy?(params["includeSearchResults"]),
       "ui" => normalize_ui(ui)
     }
   end
@@ -2240,6 +2256,7 @@ defmodule HardenLlmWeb.WorkspaceLive do
     |> Map.put("schema", schema)
     |> Map.put("callType", call_type)
     |> Map.put("webSearch", truthy?(state["webSearch"]))
+    |> Map.put("includeSearchResults", truthy?(state["includeSearchResults"]))
   end
 
   defp response_call_type(params) when is_map(params) do

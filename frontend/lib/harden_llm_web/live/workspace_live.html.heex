@@ -132,6 +132,12 @@
                   >Clear System Prompt</button>
                 </div>
                 <.input
+                  :if={@form[:webSearch].value in [true, "true", "on", "1"]}
+                  field={@form[:includeSearchResults]}
+                  type="checkbox"
+                  label="Include raw search results (Responses)"
+                />
+                <.input
                   field={@form[:callType]}
                   type="select"
                   label="Structured output"

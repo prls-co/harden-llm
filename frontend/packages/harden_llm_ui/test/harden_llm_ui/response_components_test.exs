@@ -253,4 +253,74 @@ defmodule HardenLlmUI.ResponseComponentsTest do
     assert LazyHTML.query(doc, ".llm-result-toggle") |> LazyHTML.attribute("aria-controls") ==
              ["recorded-input run-output", "recorded-input run-output"]
   end
+
+  # SPEC-HARDEN-LLM-PHOENIX-LIVEVIEW-001 WEB-TEST-066
+  test "raw search results render distinct from URL sources and reject unsafe URLs" do
+    html =
+      render_component(&ResponseComponents.llm_result/1,
+        id: "raw-results-card",
+        output: "Grounded answer.",
+        search: %{
+          "mode" => "native",
+          "executed" => true,
+          "sources" => [%{"url" => "https://sources.example/s", "title" => "URL Source"}],
+          "calls" => [
+            %{
+              "id" => "ws_1",
+              "status" => "completed",
+              "results" => [
+                %{
+                  "type" => "text_result",
+                  "url" => "https://docs.example/guide",
+                  "title" => "Guide <v1>",
+                  "snippet" => "Snippet body"
+                },
+                %{
+                  "type" => "text_result",
+                  "url" => "javascript:alert(1)",
+                  "title" => "Unsafe Link",
+                  "snippet" => "Kept snippet without unsafe href"
+                },
+                %{
+                  "type" => "image_result",
+                  "imageUrl" => "https://img.example/diagram.png",
+                  "sourceWebsiteUrl" => "https://docs.example/page",
+                  "caption" => "Architecture",
+                  "imageWidth" => 800,
+                  "imageHeight" => 600
+                },
+                %{
+                  "type" => "image_result",
+                  "imageUrl" => "javascript:alert(2)",
+                  "caption" => "Dropped unsafe image"
+                }
+              ]
+            }
+          ]
+        }
+      )
+
+    doc = LazyHTML.from_document(html)
+
+    assert LazyHTML.query(doc, "aside a") |> LazyHTML.attribute("href") == [
+             "https://sources.example/s"
+           ]
+
+    raw_section = LazyHTML.query(doc, "section.llm-result-search-results")
+    assert Enum.count(raw_section) == 1
+    assert LazyHTML.text(raw_section) =~ "Raw search results (3)"
+    assert LazyHTML.text(raw_section) =~ "Guide <v1>"
+    assert LazyHTML.text(raw_section) =~ "Snippet body"
+    assert LazyHTML.text(raw_section) =~ "Architecture"
+    assert LazyHTML.text(raw_section) =~ "(800x600)"
+
+    assert LazyHTML.query(raw_section, "a") |> LazyHTML.attribute("href") == [
+             "https://docs.example/guide",
+             "https://img.example/diagram.png",
+             "https://docs.example/page"
+           ]
+
+    refute html =~ "javascript:"
+    refute html =~ "Dropped unsafe image"
+  end
 end

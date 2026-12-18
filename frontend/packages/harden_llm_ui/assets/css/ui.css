@@ -910,6 +910,12 @@ button, a, input, select, textarea { touch-action: manipulation; }
 .llm-result.is-expanded .llm-result-search-details { display: block; }
 .llm-result-sources { display: flex; flex-wrap: wrap; gap: .4rem .75rem; padding: .5rem; font-size: .8rem; }
 .llm-result-sources a { text-decoration: underline; overflow-wrap: anywhere; }
+.llm-result-search-results { border-top: 1px solid var(--ullm-border); padding: .5rem; font-size: .8rem; }
+.llm-result-search-results-heading { font-weight: 600; margin-bottom: .35rem; color: var(--ullm-text-muted); }
+.llm-result-search-results-list { margin: 0; padding-left: 1.15rem; display: flex; flex-direction: column; gap: .35rem; }
+.llm-result-search-result-item a { text-decoration: underline; overflow-wrap: anywhere; }
+.llm-result-search-result-meta { margin-left: .35rem; color: var(--ullm-text-muted); }
+.llm-result-search-result-snippet { margin: .15rem 0 0; color: var(--ullm-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ullm-profile-search-toggle:not(.is-enabled) { filter: grayscale(1); opacity: .55; }
 .ullm-profile-search-toggle.is-enabled { background: #dbeafe; border-color: #60a5fa; }
 

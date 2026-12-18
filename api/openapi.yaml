@@ -1092,6 +1092,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, maximum: 60000, description: Zero or omission selects
             the deployment maximum; a positive value may only lower it.}
@@ -1236,6 +1237,36 @@ components:
         testId: {type: string, maxLength: 256}
         sourceRevision: {type: string, maxLength: 256}
     ReferenceIdentifier: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$'}
+    ReferenceWebSearchInclude:
+      type: array
+      maxItems: 2
+      uniqueItems: true
+      items:
+        type: string
+        enum: [web_search_call.action.sources, web_search_call.results]
+      description: Optional Responses web-search evidence projections. Omission
+        preserves existing behavior.
+    ReferenceSearchCallResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: {type: string, const: text_result}
+            url: {type: string, format: uri}
+            title: {type: string, maxLength: 1024}
+            snippet: {type: string, maxLength: 16384}
+        - type: object
+          additionalProperties: false
+          required: [type, imageUrl]
+          properties:
+            type: {type: string, const: image_result}
+            imageUrl: {type: string, format: uri}
+            thumbnailUrl: {type: string, format: uri}
+            sourceWebsiteUrl: {type: string, format: uri}
+            caption: {type: string, maxLength: 4096}
+            imageWidth: {type: integer, minimum: 0}
+            imageHeight: {type: integer, minimum: 0}
     ReferenceWebSearchResult:
       type: object
       additionalProperties: false
@@ -1294,6 +1325,10 @@ components:
                   properties:
                     url: {type: string, format: uri}
                     title: {type: string}
+              results:
+                type: array
+                maxItems: 64
+                items: {$ref: '#/components/schemas/ReferenceSearchCallResult'}
         entryPointHtml: {type: string, maxLength: 32768, description: 'Provider search
             suggestions. Display only in a sandboxed iframe, never as trusted application
             HTML.'}
@@ -1661,6 +1696,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, minimum: 0, maximum: 60000, description: Zero or omission
             selects the deployment maximum; a positive value may only lower it.}
@@ -1876,6 +1912,7 @@ components:
         webSearch: {type: boolean, default: false, description: 'Use native provider web
             search when supported, otherwise the configured Jina fallback. Cache semantics
             remain unchanged.'}
+        webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
         timeoutMs: {type: integer, minimum: 0, maximum: 60000, description: Zero or omission
             selects the deployment maximum; a positive value may only lower it.}
