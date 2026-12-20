@@ -61,14 +61,14 @@ export function focusValue({value}) {
   return {action: "select", value: text(value), query: ""};
 }
 
-export function blurValue({value, committed, knownValues = [], allowCustom = false}) {
+export function blurValue({value, committed, allowCustom = false}) {
   const next = text(value);
   const previous = text(committed);
 
   if (allowCustom && next !== previous) {
     return {action: "custom", value: next, close: true};
   }
-  if (!allowCustom && !knownValue(next, knownValues)) {
+  if (!allowCustom && next !== previous) {
     return {action: "revert", value: previous, close: true};
   }
   return {action: "close", value: next, close: true};

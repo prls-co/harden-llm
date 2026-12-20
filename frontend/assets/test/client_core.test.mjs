@@ -130,6 +130,10 @@ test("escape always restores the committed value and blur follows the ownership 
       expected: {action: "revert", value: "primary-model", close: true},
     },
     {
+      input: {value: "alternate-model", committed: "primary-model", knownValues: ["primary-model", "alternate-model"], allowCustom: false},
+      expected: {action: "revert", value: "primary-model", close: true},
+    },
+    {
       input: {value: "primary-model", committed: "primary-model", knownValues: ["primary-model"], allowCustom: false},
       expected: {action: "close", value: "primary-model", close: true},
     },

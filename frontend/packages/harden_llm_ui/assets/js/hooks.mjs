@@ -105,13 +105,17 @@ const SearchableCombobox = {
     this.bindCombobox()
   },
   updated() {
+    // A host form can patch independently of the search, for example when
+    // another role's catalog or reasoning changes.
+    const search = !this.allowCustom && this.open && document.activeElement === this.input
+      ? {value: this.input.value, committed: this.committed} : null
     this.unbindCombobox()
-    this.bindCombobox()
+    this.bindCombobox(search)
   },
   destroyed() {
     this.unbindCombobox()
   },
-  bindCombobox() {
+  bindCombobox(search = null) {
     this.input = this.el.querySelector("input[role='combobox']")
     this.menu = this.el.querySelector("[role='listbox']")
     this.options = [...this.el.querySelectorAll("[role='option']")]
@@ -119,15 +123,26 @@ const SearchableCombobox = {
     if (!this.input || !this.menu) return
 
     this.allowCustom = this.el.dataset.allowCustom === "true"
-    this.committed = this.input.value
+    this.displayLabel = !this.allowCustom && this.el.dataset.displayLabel === "true"
+    this.committed = this.allowCustom ? this.input.value : this.el.dataset.committedValue ?? this.input.value
+    this.form = this.input.form
+    this.dispatchingChange = false
     this.highlighted = -1
     this.open = false
-    this.onInput = () => {
+    this.onInput = event => {
+      if (!this.allowCustom) event.stopPropagation()
       this.filterOptions()
       this.openMenu()
     }
+    this.onChange = event => {
+      if (!this.allowCustom && !this.dispatchingChange) event.stopPropagation()
+    }
+    this.onFormData = event => {
+      if (!this.input.disabled && event.formData.has(this.input.name))
+        event.formData.set(this.input.name, this.committed)
+    }
     this.onFocus = () => {
-      const decision = focusValue({value: this.committed})
+      const decision = focusValue({value: this.committedText()})
       this.input.value = decision.value
       this.input.select()
       this.filterOptions(decision.query)
@@ -144,17 +159,17 @@ const SearchableCombobox = {
       } else if (action === "commit") {
         this.commitCustomValue()
       } else if (action === "escape") {
-        this.input.value = escapeValue({committed: this.committed}).value
+        this.input.value = escapeValue({committed: this.committedText()}).value
         this.closeMenu()
       }
     }
     this.onBlur = () => {
+      const input = this.input
       window.setTimeout(() => {
-        if (!this.el.contains(document.activeElement)) {
+        if (this.input === input && !this.el.contains(document.activeElement)) {
           const decision = blurValue({
             value: this.input.value,
-            committed: this.committed,
-            knownValues: this.options.map(option => option.dataset.value || ""),
+            committed: this.committedText(),
             allowCustom: this.allowCustom,
           })
           if (decision.action === "custom") this.commitCustomValue()
@@ -170,23 +185,47 @@ const SearchableCombobox = {
     this.onMenuMouseDown = event => event.preventDefault()
 
     this.input.addEventListener("input", this.onInput)
+    this.input.addEventListener("change", this.onChange)
     this.input.addEventListener("focus", this.onFocus)
     this.input.addEventListener("keydown", this.onKeydown)
     this.input.addEventListener("blur", this.onBlur)
     this.menu.addEventListener("mousedown", this.onMenuMouseDown)
     this.menu.addEventListener("click", this.onOptionClick)
-    this.filterOptions()
+    if (!this.allowCustom) {
+      // LiveView serializes the complete form on any field change. Keep the
+      // committed ID in that payload even while this input displays a search.
+      this.form?.addEventListener("formdata", this.onFormData)
+      if (search?.committed === this.committed) {
+        this.input.value = search.value
+        this.filterOptions()
+        this.openMenu()
+      } else {
+        this.input.value = this.committedText()
+        this.filterOptions()
+        this.closeMenu()
+      }
+    } else {
+      this.filterOptions()
+    }
   },
   unbindCombobox() {
     if (!this.input || !this.menu) return
     this.input.removeEventListener("input", this.onInput)
+    this.input.removeEventListener("change", this.onChange)
     this.input.removeEventListener("focus", this.onFocus)
     this.input.removeEventListener("keydown", this.onKeydown)
     this.input.removeEventListener("blur", this.onBlur)
     this.menu.removeEventListener("mousedown", this.onMenuMouseDown)
     this.menu.removeEventListener("click", this.onOptionClick)
+    this.form?.removeEventListener("formdata", this.onFormData)
+    this.form = null
     this.input = null
     this.menu = null
+  },
+  committedText() {
+    if (!this.displayLabel || !this.committed) return this.committed
+    const option = this.options.find(candidate => candidate.dataset.value === this.committed)
+    return option?.textContent.trim() || this.committed
   },
   visibleOptions() {
     return this.options.filter(option => !option.hidden)
@@ -203,6 +242,7 @@ const SearchableCombobox = {
     })
     this.empty.hidden = !emptyStateVisible(visibleIndices.size)
     this.highlighted = -1
+    this.input.removeAttribute("aria-activedescendant")
   },
   openMenu() {
     this.menu.hidden = false
@@ -214,6 +254,7 @@ const SearchableCombobox = {
     this.input.setAttribute("aria-expanded", "false")
     this.open = false
     this.highlighted = -1
+    this.input.removeAttribute("aria-activedescendant")
     this.options.forEach(option => option.classList.remove("is-highlighted"))
   },
   moveHighlight(direction) {
@@ -222,6 +263,7 @@ const SearchableCombobox = {
     this.highlighted = highlightIndex(this.highlighted, direction, visible.length)
     this.options.forEach(option => option.classList.remove("is-highlighted"))
     visible[this.highlighted].classList.add("is-highlighted")
+    this.input.setAttribute("aria-activedescendant", visible[this.highlighted].id)
     visible[this.highlighted].scrollIntoView({block: "nearest"})
   },
   commitCustomValue() {
@@ -246,15 +288,22 @@ const SearchableCombobox = {
       knownValues: this.options.map(item => item.dataset.value || ""),
       allowCustom: this.allowCustom,
     })
-    this.input.value = decision.value
     if (decision.action !== "revert") {
       this.committed = decision.value
+      this.input.value = this.committedText()
       this.dispatchChange()
+    } else {
+      this.input.value = this.committedText()
     }
     this.closeMenu()
   },
   dispatchChange() {
-    this.input.dispatchEvent(new Event("change", {bubbles: true}))
+    this.dispatchingChange = true
+    try {
+      this.input.dispatchEvent(new Event("change", {bubbles: true}))
+    } finally {
+      this.dispatchingChange = false
+    }
   },
 }
 

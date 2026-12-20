@@ -61,6 +61,13 @@ against its current eligible catalog, and submits its own product request.
 Use `nil` change attributes to inherit the containing form's change event and
 serialize all current form fields. A string/JS event may instead target one
 row field when the host intentionally handles field-only changes.
+In a selection-only row, partial search text stays in the browser and the
+containing form serializes the committed profile ID. Selecting an option
+commits the new ID. Escape and leaving the search without selecting an
+option restore the committed selection. Give each picker its own form field
+name. Optional settings can supply an empty option with
+`profile_include_empty_option` and display the selected option's friendly
+label with `profile_display_label`; the submitted value remains the ID.
 Initialize once with `resolve_selected_profile_id/2` and use
 `profile_reasoning_effort/2` to resolve configured reasoning. Explicit unknown
 profile IDs do not select another profile; their reasoning options are empty.
@@ -69,8 +76,11 @@ not permission to run with an invalid product selection.
 
 Do not pass optional search/cache/config/model IDs when those controls are not
 part of the host's form. The row itself performs no HTTP, draft writes, Save
-or inference and requires no Portal context. Use the same hooks and `ui.css`;
-selection-only hosts need no JSON viewer or full-editor asset integration.
+or inference and requires no Portal context. Use the same hooks and `ui.css`.
+Selection-only hosts with their own page and field styles can include
+`assets/css/profile_picker.css` for the dropdown. They need no JSON viewer
+or full-editor asset integration. A host may supply `config_href` for a
+separate profile management destination.
 Profile creation/editing remains the full widget's responsibility. Give every
 row a distinct ID even across embedded workspaces. The host owns access checks,
 catalog refresh and stale-response handling; never pass the server key in
