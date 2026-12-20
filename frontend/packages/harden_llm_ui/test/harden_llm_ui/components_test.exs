@@ -4,6 +4,35 @@ defmodule HardenLlmUI.ComponentsTest do
   import Phoenix.LiveViewTest
   @endpoint HardenLlmUI.TestEndpoint
 
+  test "selection-only profiles can display a label and explicitly clear an optional binding" do
+    html =
+      render_component(&HardenLlmUI.ProfileWidgetComponent.searchable_input/1, %{
+        id: "profile",
+        name: "binding",
+        value: "model-id",
+        options: [
+          %{value: "", label: "Use defaults"},
+          %{value: "model-id", label: "Friendly model"}
+        ],
+        include_empty_option: true,
+        display_label: true
+      })
+
+    document = LazyHTML.from_fragment(html)
+
+    assert LazyHTML.query(
+             document,
+             "#profile-combobox[data-committed-value='model-id'][data-display-label='true']"
+           )
+           |> Enum.count() == 1
+
+    assert LazyHTML.query(document, "#profile-option-0[data-value='']") |> LazyHTML.text() ==
+             "Use defaults"
+
+    assert LazyHTML.query(document, "#profile-option-1[aria-selected='true']") |> LazyHTML.text() ==
+             "Friendly model"
+  end
+
   # TEST-429 / WEB-TEST-119: the minimal selection-only host uses the same row/state owner.
   test "portable profile rows stay independent of each other and full widget instances" do
     {:ok, view, _html} = live(build_conn(), "/components")

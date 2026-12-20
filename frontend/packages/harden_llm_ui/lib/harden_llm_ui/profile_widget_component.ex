@@ -1316,10 +1316,13 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
   attr(:name, :string, required: true)
   attr(:value, :any, default: "")
   attr(:options, :list, default: [])
+  attr(:include_empty_option, :boolean, default: false)
+  attr(:display_label, :boolean, default: false)
   attr(:allow_custom, :boolean, default: false)
   attr(:required, :boolean, default: false)
   attr(:disabled, :boolean, default: false)
   attr(:aria_label, :string, default: nil)
+  attr(:aria_describedby, :string, default: nil)
   attr(:class, :string, default: "ullm-input")
   attr(:placeholder, :string, default: nil)
   attr(:phx_change, :string, default: nil)
@@ -1327,7 +1330,12 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
   attr(:index, :any, default: nil)
 
   def searchable_input(assigns) do
-    assigns = assign(assigns, :normalized_options, normalize_combobox_options(assigns.options))
+    assigns =
+      assign(
+        assigns,
+        :normalized_options,
+        normalize_combobox_options(assigns.options, assigns.include_empty_option)
+      )
 
     ~H"""
     <div
@@ -1335,6 +1343,8 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
       class="ullm-combobox"
       phx-hook="SearchableCombobox"
       data-allow-custom={to_string(@allow_custom)}
+      data-committed-value={@value || ""}
+      data-display-label={to_string(@display_label)}
     >
       <input
         id={@id}
@@ -1347,6 +1357,7 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
         required={@required}
         disabled={@disabled}
         aria-label={@aria_label}
+        aria-describedby={@aria_describedby}
         aria-autocomplete="list"
         aria-controls={"#{@id}-options"}
         aria-expanded="false"
@@ -1362,7 +1373,8 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
         hidden
       >
         <button
-          :for={option <- @normalized_options}
+          :for={{option, index} <- Enum.with_index(@normalized_options)}
+          id={"#{@id}-option-#{index}"}
           type="button"
           role="option"
           class="ullm-combobox-option"
@@ -1381,6 +1393,9 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
   attr(:profile_name, :string, required: true)
   attr(:profile_value, :any, default: "")
   attr(:profile_options, :list, default: [])
+  attr(:profile_include_empty_option, :boolean, default: false)
+  attr(:profile_display_label, :boolean, default: false)
+  attr(:profile_aria_describedby, :string, default: nil)
   attr(:profile_required, :boolean, default: false)
   attr(:profile_class, :string, default: "ullm-input")
 
@@ -1416,6 +1431,7 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
   attr(:config_id, :string, default: nil)
   attr(:config_event, :string, default: nil)
   attr(:config_path, :string, default: nil)
+  attr(:config_href, :string, default: nil)
   attr(:config_open, :boolean, default: false)
   attr(:model_input_id, :string, default: nil)
   attr(:model_input_name, :string, default: nil)
@@ -1430,7 +1446,7 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
     <div class={[
       "ullm-profile-row",
       @search_input_id && "ullm-profile-row-with-search",
-      (@config_id || @cache_input_id) && "ullm-profile-row-with-actions",
+      (@config_id || @config_href || @cache_input_id) && "ullm-profile-row-with-actions",
       @row_class
     ]}>
       <span class="ullm-profile-category" title={@category}>{@category}</span>
@@ -1443,11 +1459,14 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
           name={@profile_name}
           value={@profile_value}
           options={@profile_options}
+          include_empty_option={@profile_include_empty_option}
+          display_label={@profile_display_label}
           allow_custom={@profile_allow_custom}
           required={@profile_required}
           disabled={@profile_disabled}
           placeholder={@profile_placeholder || ProfileDefaults.profile_placeholder()}
           aria_label="LLM Profile"
+          aria_describedby={@profile_aria_describedby}
           class={@profile_class}
           phx_change={@profile_change}
           phx_target={@target}
@@ -1544,6 +1563,15 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
         aria-expanded={to_string(@config_open)}
         aria-label="Profile config"
       >⚙</button>
+      <a
+        :if={@config_href}
+        href={@config_href}
+        class="ullm-btn ullm-profile-config-toggle"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Profile config (opens in a new tab)"
+        title="Manage LLM profiles"
+      >⚙</a>
     </div>
     """
   end
@@ -3551,7 +3579,7 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
   defp normalize_base_url(value),
     do: value |> normalize_text() |> String.trim_trailing("/")
 
-  defp normalize_combobox_options(options) do
+  defp normalize_combobox_options(options, include_empty_option) do
     options
     |> Enum.map(fn
       %{value: value} = option ->
@@ -3571,7 +3599,7 @@ defmodule HardenLlmUI.ProfileWidgetComponent do
         value = to_string(value || "")
         %{value: value, label: value, search: value}
     end)
-    |> Enum.reject(&(&1.value == ""))
+    |> Enum.reject(&(&1.value == "" and not include_empty_option))
     |> Enum.uniq_by(& &1.value)
   end
 
