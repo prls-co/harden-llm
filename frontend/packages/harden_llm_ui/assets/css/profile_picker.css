@@ -44,3 +44,7 @@
   color: var(--ullm-text-muted, #5b665c);
   font-size: .78rem;
 }
+
+.ullm-combobox :is(.ullm-combobox-options, .ullm-combobox-option, .ullm-combobox-empty)[hidden] {
+  display: none;
+}
