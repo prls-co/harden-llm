@@ -248,7 +248,9 @@ async function main() {
   const reportUploadCount = workflow.match(/path: tmp\/test-feedback\/runner-\*\.json/g)?.length ?? 0;
   if (
     /(?:^|[^\w/-])actions\/upload-artifact\b/m.test(workflow)
-    || !workflow.includes("prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57")
+    || !workflow.includes("repository: prls-co/agent-ci")
+    || !workflow.includes("ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57")
+    || !workflow.includes("uses: ./.agent-ci/actions/upload-artifact")
     || !workflow.includes("if: always()")
     || !workflow.includes("retention-days: 14")
     || !workflow.includes("PRLS_CI_ARTIFACT_WRITE_TOKEN")

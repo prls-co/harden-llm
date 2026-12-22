@@ -102,9 +102,19 @@ jobs:
         env:
           PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - run: make test-fast
+      - name: Checkout shared Forgejo artifact action
+        if: always()
+        uses: actions/checkout@v4
+        with:
+          repository: prls-co/agent-ci
+          ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+          path: .agent-ci
+          sparse-checkout: actions
+          token: ${{ secrets.PRLS_GIT_TOKEN }}
+          persist-credentials: false
       - name: Upload redacted runner reports
         if: always()
-        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+        uses: ./.agent-ci/actions/upload-artifact
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-fast
           path: tmp/test-feedback/runner-*.json
@@ -135,9 +145,19 @@ jobs:
           PRLS_GIT_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - run: make test-integration
       - run: make test-integration-race
+      - name: Checkout shared Forgejo artifact action
+        if: always()
+        uses: actions/checkout@v4
+        with:
+          repository: prls-co/agent-ci
+          ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+          path: .agent-ci
+          sparse-checkout: actions
+          token: ${{ secrets.PRLS_GIT_TOKEN }}
+          persist-credentials: false
       - name: Upload redacted runner reports
         if: always()
-        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+        uses: ./.agent-ci/actions/upload-artifact
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-integration
           path: tmp/test-feedback/runner-*.json
@@ -167,9 +187,19 @@ jobs:
         run: docker pull alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
       - name: Run owned Docker lifecycle fault suite
         run: node scripts/run-test-tier.mjs --task test-resource-lifecycle-docker
+      - name: Checkout shared Forgejo artifact action
+        if: always() && needs.mode.outputs.trusted == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: prls-co/agent-ci
+          ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+          path: .agent-ci
+          sparse-checkout: actions
+          token: ${{ secrets.PRLS_GIT_TOKEN }}
+          persist-credentials: false
       - name: Upload lifecycle runner report
         if: always() && needs.mode.outputs.trusted == 'true'
-        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+        uses: ./.agent-ci/actions/upload-artifact
         with:
           name: harden-llm-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
           path: tmp/test-feedback/runner-*.json
@@ -257,9 +287,19 @@ jobs:
       - run: make test-release
         env:
           PRIVATE_MODULE_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
+      - name: Checkout shared Forgejo artifact action
+        if: always()
+        uses: actions/checkout@v4
+        with:
+          repository: prls-co/agent-ci
+          ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+          path: .agent-ci
+          sparse-checkout: actions
+          token: ${{ secrets.PRLS_GIT_TOKEN }}
+          persist-credentials: false
       - name: Upload redacted runner reports
         if: always()
-        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
+        uses: ./.agent-ci/actions/upload-artifact
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-release
           path: tmp/test-feedback/runner-*.json
