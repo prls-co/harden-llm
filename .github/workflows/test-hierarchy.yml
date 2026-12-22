@@ -104,12 +104,14 @@ jobs:
       - run: make test-fast
       - name: Upload redacted runner reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-fast
           path: tmp/test-feedback/runner-*.json
           if-no-files-found: warn
+          purpose: diagnostic
           retention-days: 14
+          token: ${{ secrets.PRLS_CI_ARTIFACT_WRITE_TOKEN }}
 
   integration:
     name: pooled T3 integration
@@ -135,12 +137,14 @@ jobs:
       - run: make test-integration-race
       - name: Upload redacted runner reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-integration
           path: tmp/test-feedback/runner-*.json
           if-no-files-found: warn
+          purpose: diagnostic
           retention-days: 14
+          token: ${{ secrets.PRLS_CI_ARTIFACT_WRITE_TOKEN }}
 
   lifecycle:
     name: explicit Docker lifecycle fault suite
@@ -164,13 +168,15 @@ jobs:
       - name: Run owned Docker lifecycle fault suite
         run: node scripts/run-test-tier.mjs --task test-resource-lifecycle-docker
       - name: Upload lifecycle runner report
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && needs.mode.outputs.trusted == 'true'
+        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
         with:
           name: harden-llm-lifecycle-${{ github.run_id }}-${{ github.run_attempt }}
           path: tmp/test-feedback/runner-*.json
           if-no-files-found: warn
+          purpose: diagnostic
           retention-days: 14
+          token: ${{ secrets.PRLS_CI_ARTIFACT_WRITE_TOKEN }}
 
   browser:
     name: explicitly requested browser checks
@@ -253,9 +259,11 @@ jobs:
           PRIVATE_MODULE_TOKEN: ${{ secrets.PRLS_GIT_TOKEN }}
       - name: Upload redacted runner reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: prls-co/agent-ci/actions/upload-artifact@ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
         with:
           name: harden-llm-runner-reports-${{ github.run_id }}-${{ github.run_attempt }}-release
           path: tmp/test-feedback/runner-*.json
           if-no-files-found: warn
+          purpose: diagnostic
           retention-days: 14
+          token: ${{ secrets.PRLS_CI_ARTIFACT_WRITE_TOKEN }}
