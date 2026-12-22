@@ -110,6 +110,7 @@ jobs:
           ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
           path: .agent-ci
           sparse-checkout: actions
+          fetch-depth: 0
           token: ${{ secrets.PRLS_GIT_TOKEN }}
           persist-credentials: false
       - name: Upload redacted runner reports
@@ -153,6 +154,7 @@ jobs:
           ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
           path: .agent-ci
           sparse-checkout: actions
+          fetch-depth: 0
           token: ${{ secrets.PRLS_GIT_TOKEN }}
           persist-credentials: false
       - name: Upload redacted runner reports
@@ -195,6 +197,7 @@ jobs:
           ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
           path: .agent-ci
           sparse-checkout: actions
+          fetch-depth: 0
           token: ${{ secrets.PRLS_GIT_TOKEN }}
           persist-credentials: false
       - name: Upload lifecycle runner report
@@ -295,6 +298,7 @@ jobs:
           ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57
           path: .agent-ci
           sparse-checkout: actions
+          fetch-depth: 0
           token: ${{ secrets.PRLS_GIT_TOKEN }}
           persist-credentials: false
       - name: Upload redacted runner reports
