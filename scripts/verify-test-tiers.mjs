@@ -246,7 +246,16 @@ async function main() {
     fail("runner must atomically persist bounded private per-invocation reports with cleanup diagnostics by default");
   }
   const reportUploadCount = workflow.match(/path: tmp\/test-feedback\/runner-\*\.json/g)?.length ?? 0;
-  if (!workflow.includes("actions/upload-artifact@v4") || !workflow.includes("if: always()") || !workflow.includes("retention-days: 14") || reportUploadCount < 3) {
+  if (
+    /(?:^|[^\w/-])actions\/upload-artifact\b/m.test(workflow)
+    || !workflow.includes("repository: prls-co/agent-ci")
+    || !workflow.includes("ref: ff67da36e6bf758fb1529af4bb48c1f3ce6fff57")
+    || !workflow.includes("uses: ./.agent-ci/actions/upload-artifact")
+    || !workflow.includes("if: always()")
+    || !workflow.includes("retention-days: 14")
+    || !workflow.includes("PRLS_CI_ARTIFACT_WRITE_TOKEN")
+    || reportUploadCount < 3
+  ) {
     fail("fast, integration, and release jobs must always upload bounded runner reports");
   }
 
