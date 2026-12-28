@@ -11,6 +11,7 @@ import (
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/internal/providers"
 	"github.com/prls-co/harden-llm/internal/redaction"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 )
 
 type RunInput struct {
@@ -121,9 +122,9 @@ func (s *Service) Run(ctx context.Context, hash string, input RunInput) (output 
 		return output, state, &OperationError{Code: "run_id_failed", Message: "Could not create an execution identifier."}
 	}
 	started := s.now().UTC()
-	duration := 60 * time.Second
-	if input.TimeoutMS > 0 && input.TimeoutMS <= 60000 {
-		duration = time.Duration(input.TimeoutMS) * time.Millisecond
+	duration, valid := runbudget.Reference(input.TimeoutMS, runbudget.MaximumRunDuration)
+	if !valid {
+		return output, state, validationFailure("timeoutMs", "Invalid reference run timeout.")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
@@ -245,7 +246,7 @@ func validateRunInput(input RunInput) error {
 	if err != nil {
 		return validationFailure("run", "Run inputs must be JSON safe.")
 	}
-	return validateInputs(data, Profile{})
+	return validateInputsWithLimit(data, Profile{}, runbudget.MaximumRunDuration)
 }
 
 // ProjectRunError is the one safe application error projection for history and REST.

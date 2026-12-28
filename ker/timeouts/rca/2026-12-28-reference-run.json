@@ -1,0 +1,16 @@
+{
+  "policyId": "gateway.maximum-run-duration",
+  "phase": "Reference run generation and terminal delivery / TEST-039",
+  "startProof": "https://github.com/prls-co/app/issues/141#issuecomment-8109384220",
+  "replayProof": "https://github.com/prls-co/app/issues/141#issuecomment-8112740846",
+  "additionalSamples": "https://github.com/prls-co/app/issues/141#issuecomment-8113713531",
+  "failedTimingsMilliseconds": [60005, 60005],
+  "comparableSuccessesMilliseconds": [73770, 88668, 133254, 142214],
+  "p95Milliseconds": 142214,
+  "maximumMilliseconds": 142214,
+  "previousTimeoutMilliseconds": 60000,
+  "configuredTimeoutMilliseconds": 180000,
+  "headroomMilliseconds": 37786,
+  "rootCause": "App #141 observed CPA GPT-6 Luna at highest reasoning still producing output at the 60 s deadline. A matching replay first produced text at 115619 ms and completed at 142214 ms. The former reference ceiling prevented this duration and both HTTP sides had a 75 s transport bound. A separate Query Analytics incident expired before admission. See Harden-LLM #201 for that independent failure.",
+  "rationale": "Permit an explicit 180 s reference request on a deployment configured to accept it. Preserve 60 s for omitted budgets and OpenAI-compatible requests. Nearest-rank p95 is the maximum of four comparable App samples, not a service-level estimate. The 15 s transport margin cannot authorize additional generation."
+}

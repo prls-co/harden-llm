@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/httpclient"
@@ -93,7 +94,7 @@ func TestHTTPClientUsesActualReferenceGatewayAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := strings.Repeat("fixture-client-key-", 3)
-	gateway, err := New(Config{APIKeys: []string{key}, Service: service})
+	gateway, err := New(Config{APIKeys: []string{key}, Service: service, MaxRunDuration: 180 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +134,8 @@ func TestHTTPClientUsesActualReferenceGatewayAndRecovery(t *testing.T) {
 	// the fixture never supplies a normalized SearchResult or complete outcome.
 	input.ProfileID, input.UserPrompt = profileID, "Return a grounded fixture object."
 	input.Origin.OperationID, input.WebSearch = "fixture-grounded-operation", true
+	// Exercise extended deadlines through both TLS servers and the SSE writer.
+	input.TimeoutMS = 180000
 	grounded, err := client.Run(context.Background(), input)
 	expectedSources := []hardenllm.SearchSource{{URL: "https://example.invalid/company", Title: "Independent fixture source"}}
 	if err != nil || string(grounded.Result.Output) != `{"ok":true}` || grounded.Result.Search == nil || !grounded.Result.Search.Executed || grounded.Result.Search.Mode != "native" || !reflect.DeepEqual(grounded.Result.Search.Sources, expectedSources) || grounded.Evidence == nil || grounded.Evidence.ProviderAttemptCount != 1 || grounded.Recording.Status != "disabled" || calls.Load() != 3 || inferencePOSTs.Load() != 3 {

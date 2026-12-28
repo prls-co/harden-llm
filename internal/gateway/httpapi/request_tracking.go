@@ -66,7 +66,7 @@ func (api *API) requestStatus(w http.ResponseWriter, r *http.Request) {
 
 func (api *API) executionTimeout(timeoutMS int64) time.Duration {
 	if timeoutMS == 0 {
-		return api.maxRunDuration
+		return min(MaximumRunDuration, api.maxRunDuration)
 	}
 	return min(time.Duration(timeoutMS)*time.Millisecond, api.maxRunDuration)
 }

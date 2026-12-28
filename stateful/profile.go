@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/google/uuid"
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 	"maps"
 	"slices"
 	"strings"
@@ -212,6 +213,10 @@ type profileInputs struct {
 }
 
 func validateInputs(input json.RawMessage, definition Profile) error {
+	return validateInputsWithLimit(input, definition, runbudget.Default)
+}
+
+func validateInputsWithLimit(input json.RawMessage, definition Profile, limit time.Duration) error {
 	var value profileInputs
 	if len(input) == 0 || string(input) == "null" || decodeStrict(input, &value) != nil {
 		return validationFailure("inputs", "Inputs must be an object with supported fields.")
@@ -219,7 +224,7 @@ func validateInputs(input json.RawMessage, definition Profile) error {
 	if value.CallType != "" && value.CallType != "text" && value.CallType != "structured" {
 		return validationFailure("inputs.callType", "Call type must be text or structured.")
 	}
-	if value.TimeoutMS < 0 || value.TimeoutMS > 60000 || len(value.ModelID) > 512 || len(value.SystemPrompt) > 32768 || len(value.UserPrompt) > 65536 || len(value.SchemaShorthand) > 65536 || len(value.CacheVersion) > 64 {
+	if value.TimeoutMS < 0 || int64(value.TimeoutMS) > limit.Milliseconds() || len(value.ModelID) > 512 || len(value.SystemPrompt) > 32768 || len(value.UserPrompt) > 65536 || len(value.SchemaShorthand) > 65536 || len(value.CacheVersion) > 64 {
 		return validationFailure("inputs", "Input field exceeds its bound.")
 	}
 	if value.ReasoningEffort != "" && value.ReasoningEffort != "lowest" && value.ReasoningEffort != "middle" && value.ReasoningEffort != "highest" {

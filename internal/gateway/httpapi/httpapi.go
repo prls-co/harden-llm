@@ -15,12 +15,14 @@ import (
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/internal/gateway"
 	"github.com/prls-co/harden-llm/internal/gateway/auth"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 	"github.com/prls-co/harden-llm/stateful"
 	"go.opentelemetry.io/otel/propagation"
 )
 
 const (
-	MaximumRunDuration   = 60 * time.Second
+	// MaximumRunDuration is the ordinary OpenAI-compatible request ceiling.
+	MaximumRunDuration   = runbudget.Default
 	maximumRequestBytes  = 256 << 10
 	maximumResponseBytes = 16 << 20
 	maximumHardenBytes   = 64 << 10
@@ -121,7 +123,7 @@ func New(config Config) (*API, error) {
 	if config.MaxRunDuration == 0 {
 		config.MaxRunDuration = MaximumRunDuration
 	}
-	if config.MaxRunDuration < time.Millisecond || config.MaxRunDuration > MaximumRunDuration {
+	if config.MaxRunDuration < time.Millisecond || config.MaxRunDuration > runbudget.MaximumRunDuration {
 		return nil, errors.New("httpapi: maximum run duration is outside the supported range")
 	}
 	if config.Telemetry == nil {

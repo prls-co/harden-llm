@@ -265,7 +265,7 @@ func TestRunRejectsInvalidInputBeforeDispatch(t *testing.T) {
 		case "schema":
 			input.Schema = json.RawMessage(`[]`)
 		case "timeout":
-			input.TimeoutMS = 60001
+			input.TimeoutMS = 180001
 		case "reasoning":
 			input.ReasoningEffort = "high"
 		case "policy":

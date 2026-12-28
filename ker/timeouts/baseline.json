@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "certifiedAt": "2026-07-13",
   "increaseEvidenceDirectory": "ker/timeouts/rca",
-  "clientTimeoutPolicy": "The frontend-independent backend gate does not infer or pad a client timeout; clients own any transport margin outside the 60-second gateway contract maximum.",
+  "clientTimeoutPolicy": "The frontend-independent backend gate does not infer or pad a client timeout; clients own any transport margin outside the applicable gateway contract.",
   "requiredRCAFields": [
     "policyId",
     "phase",
@@ -20,7 +20,7 @@
   "policies": [
     {
       "id": "gateway.maximum-run-duration",
-      "path": "internal/gateway/httpapi/httpapi.go",
+      "path": "internal/runbudget/budget.go",
       "pattern": "MaximumRunDuration\\s*=\\s*(\\d+)\\s*\\*\\s*time\\.Second",
       "unitMultiplierMilliseconds": 1000,
       "baselineMilliseconds": 60000,

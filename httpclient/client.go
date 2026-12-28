@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/prls-co/harden-llm/api"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 )
 
 const (
@@ -21,7 +21,7 @@ const (
 	maximumResponseBytes  = 16 << 20
 	maximumErrorBytes     = 64 << 10
 	maximumStreamBytes    = maximumResponseBytes + maximumErrorBytes
-	maximumClientDuration = 75 * time.Second
+	maximumClientDuration = runbudget.Default + runbudget.TransportMargin
 )
 
 type Config struct {
@@ -34,9 +34,10 @@ func (Config) String() string          { return "httpclient.Config{APIKey:[redac
 func (config Config) GoString() string { return config.String() }
 
 type Client struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
+	baseURL      string
+	apiKey       string
+	http         *http.Client
+	extendedHTTP *http.Client
 }
 
 func (*Client) String() string          { return "harden HTTP client (server-held bearer redacted)" }
@@ -66,11 +67,15 @@ func New(config Config) (*Client, error) {
 		transport = *config.HTTPClient
 	}
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	extended := transport
+	if limit := runbudget.MaximumRunDuration + runbudget.TransportMargin; extended.Timeout <= 0 || extended.Timeout > limit {
+		extended.Timeout = limit
+	}
 	if transport.Timeout <= 0 || transport.Timeout > maximumClientDuration {
 		transport.Timeout = maximumClientDuration
 	}
 	origin.Path = ""
-	return &Client{baseURL: strings.TrimSuffix(origin.String(), "/"), apiKey: config.APIKey, http: &transport}, nil
+	return &Client{baseURL: strings.TrimSuffix(origin.String(), "/"), apiKey: config.APIKey, http: &transport, extendedHTTP: &extended}, nil
 }
 
 func (client *Client) request(ctx context.Context, method, path, accept string, body []byte) (*http.Response, error) {

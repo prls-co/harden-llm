@@ -1094,8 +1094,8 @@ components:
             remain unchanged.'}
         webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
-        timeoutMs: {type: integer, maximum: 60000, description: Zero or omission selects
-            the deployment maximum; a positive value may only lower it.}
+        timeoutMs: {type: integer, maximum: 180000, description: Zero or omission selects
+            the smaller of 60000 and the deployment maximum. Explicit values must fit the deployment maximum.}
         recoveryPolicy: {$ref: '#/components/schemas/ReferenceRecoveryPolicy'}
         origin: {$ref: '#/components/schemas/ReferenceRunOrigin'}
     HistoryRequest:
@@ -1914,8 +1914,8 @@ components:
             remain unchanged.'}
         webSearchInclude: {$ref: '#/components/schemas/ReferenceWebSearchInclude'}
         cacheVersion: {type: string, maxLength: 64}
-        timeoutMs: {type: integer, minimum: 0, maximum: 60000, description: Zero or omission
-            selects the deployment maximum; a positive value may only lower it.}
+        timeoutMs: {type: integer, minimum: 0, maximum: 180000, description: Zero or omission selects
+            the smaller of 60000 and the deployment maximum. Explicit values must fit the deployment maximum.}
         recoveryPolicy: {$ref: '#/components/schemas/ReferenceRecoveryPolicy'}
         origin: {$ref: '#/components/schemas/ReferenceRunOrigin'}
     RecordedRunOutput:

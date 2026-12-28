@@ -11,7 +11,7 @@ Compose or production-config entrypoint.
 | `HARDEN_LLM_TOKEN` | Yes | The initial incoming bearer for the OpenAI-compatible gateway and Phoenix-to-gateway calls. This is the API token clients use. |
 | `CPA_API_KEY` | Yes | Credential for the configured CPA upstream. It is not an incoming client token. |
 | `HARDEN_LLM_CONFIG_FILE` | Yes | Absolute host path to the connection-only JSON file mounted read-only into the gateway. |
-| `HARDEN_LLM_MAX_RUN_DURATION_MS` | No; defaults to `60000` | Maximum synchronous request duration; accepted range is `1..60000`. |
+| `HARDEN_LLM_MAX_RUN_DURATION_MS` | Defaults to `60000` | Deployment ceiling in milliseconds from `1` to `180000`. Only explicit reference runs can exceed 60 seconds. |
 | `HARDEN_LLM_PROVIDER_ALLOWED_HOSTS` | No | Optional comma-separated outbound host restriction. |
 | `HARDEN_LLM_PROVIDER_PRIVATE_ALLOWLIST` | No | Explicit private endpoint hosts or CIDRs. Leave empty for public upstreams. |
 | `JINA_API_KEY` | No | Server-side web-search fallback key when the request selects web search and the upstream does not provide it. |
@@ -22,6 +22,21 @@ containing its key. It must not contain the key itself. The checked-in
 Ordinary OpenAI requests use native model IDs. The reference API also exposes
 Git presets and key-scoped saved profile snapshots. `api_key_envs` names the
 accepted incoming key variables, initially `HARDEN_LLM_TOKEN`.
+
+### Extended reference runs
+
+Deploy the gateway with `HARDEN_LLM_MAX_RUN_DURATION_MS=180000` before
+enabling `timeoutMs: 180000` on a caller of `POST /api/v1/run`. An older
+gateway or lower ceiling rejects the request before dispatch. Roll callers
+back first. An omitted or zero value uses the smaller of 60 seconds and the
+deployment ceiling. The OpenAI-compatible routes and saved draft inputs
+retain their 60-second limits. Batch jobs keep their independent budgets.
+
+Admission and generation share the same deadline. The Go client and gateway
+allow an extra 15 seconds for delivery on extended runs. A shorter caller
+deadline still wins. Missing terminal evidence leaves the result unresolved.
+Do not retry an ambiguous inference. See the [timing evidence](../ker/timeouts/rca/2026-12-28-reference-run.json)
+and [permit isolation work]( https://github.com/prls-co/harden-llm/issues/201 ).
 
 ## Public hosts and release identity
 

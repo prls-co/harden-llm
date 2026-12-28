@@ -13,6 +13,7 @@ import (
 	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 	"github.com/prls-co/harden-llm/stateful"
 )
 
@@ -388,11 +389,20 @@ func (api *API) referenceRun(w http.ResponseWriter, r *http.Request) {
 		writeReferenceFailure(w, 400, &stateful.RunError{Code: "invalid_request", Message: "Request-bound inference cannot be resumed or replayed."})
 		return
 	}
-	if input.TimeoutMS < 0 || time.Duration(input.TimeoutMS)*time.Millisecond > api.maxRunDuration {
+	duration, valid := runbudget.Reference(input.TimeoutMS, api.maxRunDuration)
+	if !valid {
 		writeReferenceFailure(w, 400, &stateful.RunError{Code: "invalid_request", Message: "The requested timeout exceeds the deployment maximum."})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), api.maxRunDuration)
+	// Only an explicit extended run needs more than the server's ordinary
+	// 75-second write window. Never start paid work if that cannot be set.
+	if duration > runbudget.Default {
+		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(duration + runbudget.TransportMargin)); err != nil {
+			writeReferenceFailure(w, http.StatusServiceUnavailable, &stateful.RunError{Code: "unavailable", Message: "Unable to set the response deadline."})
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), duration)
 	defer cancel()
 	if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 		api.referenceRunSSE(w, r, input, ctx)

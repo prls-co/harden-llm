@@ -17,7 +17,7 @@ import (
 	"unicode/utf8"
 
 	hardenllm "github.com/prls-co/harden-llm"
-	"github.com/prls-co/harden-llm/internal/gateway/httpapi"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 )
 
 const (
@@ -82,7 +82,7 @@ func loadServerConfig(getenv func(string) string) (serverConfig, error) {
 		release:        strings.TrimSpace(getenv(releaseEnvironment)),
 		otelEndpoint:   strings.TrimSpace(getenv(otelEndpointEnvironment)),
 		serviceName:    strings.TrimSpace(getenv(serviceNameEnvironment)),
-		maxRunDuration: httpapi.MaximumRunDuration,
+		maxRunDuration: runbudget.Default,
 	}
 	if config.listenAddress == "" {
 		config.listenAddress = defaultListenAddress
@@ -226,11 +226,11 @@ func validateListenAddress(value string) error {
 
 func parseRunDuration(value string) (time.Duration, error) {
 	if strings.TrimSpace(value) == "" {
-		return httpapi.MaximumRunDuration, nil
+		return runbudget.Default, nil
 	}
 	milliseconds, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
-	if err != nil || milliseconds < 1 || milliseconds > int64(httpapi.MaximumRunDuration/time.Millisecond) {
-		return 0, errors.New("configuration: HARDEN_LLM_MAX_RUN_DURATION_MS must be from 1 through 60000")
+	if err != nil || milliseconds < 1 || milliseconds > int64(runbudget.MaximumRunDuration/time.Millisecond) {
+		return 0, errors.New("configuration: HARDEN_LLM_MAX_RUN_DURATION_MS must be from 1 through 180000")
 	}
 	return time.Duration(milliseconds) * time.Millisecond, nil
 }

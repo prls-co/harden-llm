@@ -9,6 +9,7 @@ import (
 
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/api"
+	"github.com/prls-co/harden-llm/internal/runbudget"
 	"github.com/prls-co/harden-llm/internal/schema"
 )
 
@@ -52,7 +53,14 @@ func (client *Client) Run(ctx context.Context, input RunInput) (RunOutcome, erro
 	if err := ctx.Err(); err != nil {
 		return outcome, err
 	}
-	execution, cancel := context.WithTimeout(ctx, maximumClientDuration)
+	duration, _ := runbudget.Reference(input.TimeoutMS, runbudget.MaximumRunDuration) // encodeRun validated the wire bounds.
+	if duration > runbudget.Default && client != nil {
+		// Keep concurrent short calls on their original transport deadline.
+		extended := *client
+		extended.http = client.extendedHTTP
+		client = &extended
+	}
+	execution, cancel := context.WithTimeout(ctx, max(maximumClientDuration, duration+runbudget.TransportMargin))
 	defer cancel()
 	response, err := client.request(execution, http.MethodPost, "/api/v1/run", "text/event-stream", data)
 	if err != nil {

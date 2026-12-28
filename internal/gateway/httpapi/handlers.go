@@ -23,7 +23,7 @@ func (api *API) models(writer http.ResponseWriter, request *http.Request) {
 			return
 		}
 	}
-	ctx, cancel := context.WithTimeout(request.Context(), api.maxRunDuration)
+	ctx, cancel := context.WithTimeout(request.Context(), api.executionTimeout(0))
 	defer cancel()
 	models, err := scopeFromContext(ctx).client.Models(ctx, query.Get("upstream"))
 	if err != nil {

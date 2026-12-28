@@ -34,9 +34,13 @@ func TestServerConfigurationUsesOneTokenAndStaticConnections(t *testing.T) {
 	}
 
 	badDuration := validServerEnvironment(t)
-	badDuration["HARDEN_LLM_MAX_RUN_DURATION_MS"] = "60001"
+	badDuration["HARDEN_LLM_MAX_RUN_DURATION_MS"] = "180000"
+	if cfg, err := loadServerConfig(mapEnvironment(badDuration)); err != nil || cfg.maxRunDuration != 180*time.Second {
+		t.Fatalf("explicit reference maximum: %v", err)
+	}
+	badDuration["HARDEN_LLM_MAX_RUN_DURATION_MS"] = "180001"
 	if _, err := loadServerConfig(mapEnvironment(badDuration)); err == nil {
-		t.Fatal("run timeout above 60 seconds was accepted")
+		t.Fatal("run timeout above 180 seconds was accepted")
 	}
 
 	badFile := validServerEnvironment(t)
