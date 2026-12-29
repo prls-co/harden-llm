@@ -229,6 +229,20 @@ func (api *API) ready(writer http.ResponseWriter, request *http.Request) {
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "ready"}, maximumResponseBytes)
 }
 
+func (api *API) maxTimeout() time.Duration {
+	if api != nil && api.maxRunDuration > 0 {
+		return api.maxRunDuration
+	}
+	return MaximumRunDuration
+}
+
+func extendWriteDeadline(w http.ResponseWriter, duration time.Duration) error {
+	if duration <= runbudget.Default {
+		return nil
+	}
+	return http.NewResponseController(w).SetWriteDeadline(time.Now().Add(duration + runbudget.TransportMargin))
+}
+
 func writeError(writer http.ResponseWriter, status int, typeName, code, message string, param any) {
 	writeJSON(writer, status, errorResponse{Error: openAIError{Message: message, Type: typeName, Code: code, Param: param}}, maximumResponseBytes)
 }

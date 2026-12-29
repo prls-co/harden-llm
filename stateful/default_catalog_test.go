@@ -211,7 +211,7 @@ func TestIssue184CatalogSearchAndPricingCorrections(t *testing.T) {
 			t.Fatalf("resolve Haiku %s: %v", callType, err)
 		}
 		conn := resolved.connections["generation"]
-		if conn.Provider != "cpa" || conn.Protocol != "anthropic-messages" || admissionOrigin(conn.BaseURL) != "https://cpa.prls.co" {
+		if conn.Provider != "cpa" || conn.Protocol != "anthropic-messages" || gateOrigin(conn.BaseURL) != "https://cpa.prls.co" {
 			t.Fatalf("Haiku connection lost CPA label or admission origin: %+v", conn)
 		}
 		prepared, err := service.effects.Executor.Prepare(context.Background(), hardenllm.ProviderConnection{

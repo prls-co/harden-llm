@@ -5,7 +5,7 @@ package httpapi
 import (
 	"context"
 	hardenllm "github.com/prls-co/harden-llm"
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -24,7 +24,7 @@ func TestOrdinaryAdmissionUnconfirmedPreservesOpenAIErrorAndStopsSDKReplay(t *te
 			providerErr.RetryAfter = 1500 * time.Millisecond
 			want = 429
 		}
-		_, err := batch.ObserveProviderDispatch(result, providerErr)
+		_, err := stateful.ClassifyDispatch(result, providerErr)
 		w := httptest.NewRecorder()
 		(&API{}).writeCallError(w, err, hardenllm.Result{}, false)
 		if w.Code != want || w.Header().Get("x-should-retry") != "false" {
@@ -34,7 +34,7 @@ func TestOrdinaryAdmissionUnconfirmedPreservesOpenAIErrorAndStopsSDKReplay(t *te
 			t.Fatal("trusted provider wait floor changed", w.Header())
 		}
 	}
-	_, err := batch.ObserveProviderDispatch(hardenllm.ProviderResult{ProviderDispatched: true}, context.DeadlineExceeded)
+	_, err := stateful.ClassifyDispatch(hardenllm.ProviderResult{ProviderDispatched: true}, context.DeadlineExceeded)
 	w := httptest.NewRecorder()
 	(&API{}).writeCallError(w, err, hardenllm.Result{}, false)
 	if w.Code != 504 || w.Header().Get("x-should-retry") != "false" {

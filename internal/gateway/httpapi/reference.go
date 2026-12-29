@@ -396,11 +396,9 @@ func (api *API) referenceRun(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only an explicit extended run needs more than the server's ordinary
 	// 75-second write window. Never start paid work if that cannot be set.
-	if duration > runbudget.Default {
-		if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(duration + runbudget.TransportMargin)); err != nil {
-			writeReferenceFailure(w, http.StatusServiceUnavailable, &stateful.RunError{Code: "unavailable", Message: "Unable to set the response deadline."})
-			return
-		}
+	if err := extendWriteDeadline(w, duration); err != nil {
+		writeReferenceFailure(w, http.StatusServiceUnavailable, &stateful.RunError{Code: "unavailable", Message: "Unable to set the response deadline."})
+		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), duration)
 	defer cancel()

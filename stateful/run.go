@@ -145,7 +145,9 @@ func (s *Service) Run(ctx context.Context, hash string, input RunInput) (output 
 		options := s.scopedEffects(hash)
 		options.Connections = resolved.connections
 		options.DefaultConnection = "generation"
-		options.Cache = newPostgresCache(s.config.Pool, hash, resolved.cacheNamespace, s.config.CacheTTL, s.now)
+		if s.config.Pool != nil || options.Cache == nil {
+			options.Cache = newPostgresCache(s.config.Pool, hash, resolved.cacheNamespace, s.config.CacheTTL, s.now)
+		}
 		client, err := hardenllm.New(options)
 		callErr = err
 		if err == nil {
@@ -256,9 +258,7 @@ func ProjectRunError(err error) *RunError {
 	}
 	// Local termination does not prove a provider outcome. Check the admission
 	// marker before unwrapping cancellation/deadline or generic provider errors.
-	var uncertain interface{ InferenceUnconfirmed() bool }
-	var provider *hardenllm.ProviderError
-	if (errors.As(err, &uncertain) && uncertain.InferenceUnconfirmed()) || (errors.As(err, &provider) && provider.Code == "execution_unconfirmed") {
+	if IsInferenceUnconfirmed(err) {
 		return &RunError{Code: "execution_unconfirmed", Message: "The provider outcome is unknown; do not automatically repeat this run."}
 	}
 	var validation *ValidationError

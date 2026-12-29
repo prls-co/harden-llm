@@ -13,6 +13,7 @@ import (
 	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/stateful"
 )
 
 func (api *API) models(writer http.ResponseWriter, request *http.Request) {
@@ -117,7 +118,7 @@ func (api *API) chatCompletions(writer http.ResponseWriter, request *http.Reques
 		writeRequestError(writer, err, "response_format")
 		return
 	}
-	connection, cache, timeout, recovery, diagnostics, err := parseHarden(input.Harden)
+	connection, cache, timeout, recovery, diagnostics, err := parseHarden(input.Harden, api.maxTimeout())
 	if err != nil {
 		writeRequestError(writer, err, "harden")
 		return
@@ -137,6 +138,10 @@ func (api *API) chatCompletions(writer http.ResponseWriter, request *http.Reques
 		}
 	}
 	if !validateFunctionTools(writer, tools, callType) {
+		return
+	}
+	if err := extendWriteDeadline(writer, api.executionTimeout(timeout)); err != nil {
+		writeError(writer, http.StatusServiceUnavailable, "server_error", "unavailable", "Unable to set the response deadline.", nil)
 		return
 	}
 	ctx, tracked, cancel, ok := api.beginTrackedCall(writer, request, timeout)
@@ -191,8 +196,12 @@ func (api *API) responses(writer http.ResponseWriter, request *http.Request) {
 	if !api.decodeRequest(writer, request, &input) {
 		return
 	}
-	prepared, ok := prepareResponses(writer, input)
+	prepared, ok := prepareResponses(writer, input, api.maxTimeout())
 	if !ok {
+		return
+	}
+	if err := extendWriteDeadline(writer, api.executionTimeout(prepared.Timeout)); err != nil {
+		writeError(writer, http.StatusServiceUnavailable, "server_error", "unavailable", "Unable to set the response deadline.", nil)
 		return
 	}
 	diagnostics := prepared.Diagnostics
@@ -255,7 +264,11 @@ type preparedResponses struct {
 	IncludeSearchResults bool
 }
 
-func prepareResponses(writer http.ResponseWriter, input responsesRequest) (preparedResponses, bool) {
+func prepareResponses(writer http.ResponseWriter, input responsesRequest, maxDuration ...time.Duration) (preparedResponses, bool) {
+	limit := MaximumRunDuration
+	if len(maxDuration) > 0 && maxDuration[0] > 0 {
+		limit = maxDuration[0]
+	}
 	if input.PreviousResponseID != "" || input.Background != nil && *input.Background {
 		writeError(writer, http.StatusBadRequest, "invalid_request_error", "unsupported_field", "Server-side response state is not supported by this stateless API.", "previous_response_id")
 		return preparedResponses{}, false
@@ -320,7 +333,7 @@ func prepareResponses(writer http.ResponseWriter, input responsesRequest) (prepa
 		writeRequestError(writer, err, "text")
 		return preparedResponses{}, false
 	}
-	connection, cache, timeout, recovery, diagnostics, err := parseHarden(input.Harden)
+	connection, cache, timeout, recovery, diagnostics, err := parseHarden(input.Harden, limit)
 	if err != nil {
 		writeRequestError(writer, err, "harden")
 		return preparedResponses{}, false
@@ -387,9 +400,8 @@ func (api *API) execute(parent context.Context, connection string, cache hardenl
 }
 
 func (api *API) writeCallError(writer http.ResponseWriter, err error, result hardenllm.Result, diagnostics bool) {
-	var uncertain interface{ InferenceUnconfirmed() bool }
-	var uncertainProvider *hardenllm.ProviderError
-	if (errors.As(err, &uncertain) && uncertain.InferenceUnconfirmed()) || (errors.As(err, &uncertainProvider) && uncertainProvider.Code == "execution_unconfirmed") {
+	unconfirmed := stateful.IsInferenceUnconfirmed(err)
+	if unconfirmed {
 		writer.Header().Set("x-should-retry", "false")
 	}
 	status := http.StatusBadGateway
@@ -399,6 +411,22 @@ func (api *API) writeCallError(writer http.ResponseWriter, err error, result har
 	var validation *hardenllm.ValidationError
 	var invalidContract *hardenllm.SchemaContractError
 	switch {
+	case unconfirmed:
+		code, message = "execution_unconfirmed", "The provider outcome is unknown; do not automatically repeat this request."
+		if errors.Is(err, context.DeadlineExceeded) {
+			status = http.StatusGatewayTimeout
+		} else if errors.As(err, &providerError) && providerError.Status == http.StatusTooManyRequests {
+			status, typeName = http.StatusTooManyRequests, "rate_limit_error"
+			if providerError.RetryAfter > 0 {
+				seconds := int64(providerError.RetryAfter / time.Second)
+				if providerError.RetryAfter%time.Second != 0 {
+					seconds++
+				}
+				writer.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			}
+		}
+	case stateful.IsAdmissionTimeout(err):
+		status, code, message = http.StatusGatewayTimeout, "admission_timeout", "The request expired while waiting for admission."
 	case errors.Is(err, context.Canceled):
 		status, code, message = http.StatusRequestTimeout, "request_canceled", "The request was canceled."
 	case errors.Is(err, context.DeadlineExceeded):

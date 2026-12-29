@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,12 +19,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
-// Keep the actual TLS router, core and ordinary admission boundary. Only the
-// admission metadata store is process-local; PostgreSQL history is tested below
-// the integration build tag with the same service and provider fixture.
-func referenceUncertaintyService(t *testing.T, pool *pgxpool.Pool, mode string) (*Service, *admissionMemoryStore, *atomic.Int32, <-chan struct{}) {
+func referenceUncertaintyService(t *testing.T, pool *pgxpool.Pool, mode string, logger ...*slog.Logger) (*Service, *admission.Gate, *atomic.Int32, <-chan struct{}) {
 	t.Helper()
 	calls := &atomic.Int32{}
 	entered := make(chan struct{})
@@ -58,8 +57,6 @@ func referenceUncertaintyService(t *testing.T, pool *pgxpool.Pool, mode string) 
 		switch mode {
 		case "canceled", "deadline":
 			<-r.Context().Done()
-			// Keep this fixture open until teardown so the client's own context
-			// is the observed stop, rather than racing a server-generated EOF.
 			<-release
 		case "partial":
 			connection, _, err := w.(http.Hijacker).Hijack()
@@ -84,22 +81,31 @@ func referenceUncertaintyService(t *testing.T, pool *pgxpool.Pool, mode string) 
 	definition.BaseURL = provider.URL + "/v1"
 	preset.Definition, _ = json.Marshal(definition)
 	preset.Binding = ProfileCredentialBinding{Source: "deployment", DeploymentUpstreamID: "cpa"}
-	store := newAdmissionMemoryStore()
+	gate, err := admission.NewGate(admission.DefaultPolicy(), admission.Options{PoolID: "pool"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	headerTimeout := time.Duration(0)
 	if mode == "no_headers" {
 		headerTimeout = 100 * time.Millisecond
 	}
+	var log *slog.Logger
+	if len(logger) > 0 {
+		log = logger[0]
+	}
 	service, err := NewService(Config{Pool: pool, History: HistoryConfig{Enabled: pool != nil},
-		Presets:   Catalog{"CPA Responses": preset},
-		Admission: &CPAAdmission{Store: store, Signals: admissionSignals{}, PoolID: "pool", Endpoint: definition.BaseURL},
+		Presets:      Catalog{"CPA Responses": preset},
+		Gate:         gate,
+		GateEndpoint: definition.BaseURL,
 		Client: ClientOptions{
 			Connections: []hardenllm.Connection{{ID: "cpa", Provider: "cpa", Protocol: "responses", BaseURL: definition.BaseURL, APIKey: "synthetic-provider-key"}}, DefaultConnection: "cpa",
+			Logger:         log,
 			EndpointPolicy: hardenllm.EndpointPolicy{PrivateAllowedHosts: []string{"127.0.0.1"}, TLSConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}, ResponseHeaderTimeout: headerTimeout},
 		}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return service, store, calls, entered
+	return service, gate, calls, entered
 }
 
 func uncertaintyRunInput() RunInput {
@@ -112,7 +118,7 @@ func TestReferenceProviderUncertainty(t *testing.T) {
 	for _, mode := range []string{"partial", "canceled", "rejected", "completed"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			service, store, calls, entered := referenceUncertaintyService(t, nil, mode)
+			service, gate, calls, entered := referenceUncertaintyService(t, nil, mode)
 			input := uncertaintyRunInput()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
@@ -126,20 +132,19 @@ func TestReferenceProviderUncertainty(t *testing.T) {
 				}()
 			}
 			out, _, err := service.Run(ctx, strings.Repeat("a", 64), input)
-			if calls.Load() != 1 || len(store.queued) != 1 || len(store.observations) != 1 || len(out.Attempts) != 1 || !out.ProviderInvoked {
-				t.Fatalf("dispatch/observation changed: calls=%d queued=%d observations=%d attempts=%d error=%v problem=%+v", calls.Load(), len(store.queued), len(store.observations), len(out.Attempts), err, ProjectRunError(err))
+			if calls.Load() != 1 || gate.Snapshot().Active != 0 || len(out.Attempts) != 1 || !out.ProviderInvoked {
+				t.Fatalf("dispatch/gate changed: calls=%d active=%d attempts=%d error=%v problem=%+v", calls.Load(), gate.Snapshot().Active, len(out.Attempts), err, ProjectRunError(err))
 			}
-			observation := store.observations[0]
-			if !observation.NativeEntered || !observation.LocalStopped || out.Cache.Written {
-				t.Fatal("lost positive stop or cached a failed result")
+			if out.Cache.Written {
+				t.Fatal("cached an unconfirmed/failed result")
 			}
 			problem := ProjectRunError(err)
 			switch mode {
 			case "partial", "canceled":
-				if err == nil || problem.Code != "execution_unconfirmed" || observation.Outcome.Kind != "unconfirmed" || out.Output != nil || out.Attempts[0].Retryable {
-					t.Fatalf("unknown provider outcome became definitive: error=%v problem=%+v observation=%s status=%s", err, problem, observation.Outcome.Kind, out.Status)
+				if err == nil || problem.Code != "execution_unconfirmed" || out.Output != nil || out.Attempts[0].Retryable {
+					t.Fatalf("unknown provider outcome became definitive: error=%v problem=%+v status=%s", err, problem, out.Status)
 				}
-				if observation.Outcome.InputTokens != nil || observation.Outcome.OutputTokens != nil || out.Accounting.Provider.Usage.Status == "complete" {
+				if out.Accounting.Provider.Usage.Status == "complete" {
 					t.Fatal("unknown provider usage became complete")
 				}
 				if mode == "partial" {
@@ -149,11 +154,11 @@ func TestReferenceProviderUncertainty(t *testing.T) {
 					}
 				}
 			case "rejected":
-				if err == nil || problem.Code == "execution_unconfirmed" || observation.Outcome.Kind == "unconfirmed" {
+				if err == nil || problem.Code == "execution_unconfirmed" {
 					t.Fatal("known rejection became unknown", err, problem)
 				}
 			case "completed":
-				if err != nil || problem != nil || out.Output != "OK" || observation.Outcome.Kind != "completed" || out.Accounting.Provider.Usage.TotalTokens != 7 {
+				if err != nil || problem != nil || out.Output != "OK" || out.Accounting.Provider.Usage.TotalTokens != 7 {
 					t.Fatal("known completion changed", err, problem, out.Accounting)
 				}
 			}
@@ -161,7 +166,6 @@ func TestReferenceProviderUncertainty(t *testing.T) {
 	}
 }
 
-// A known local stop and an effect-owned outcome reach the public projection together.
 type markedRunFailure struct {
 	error
 	unconfirmed bool

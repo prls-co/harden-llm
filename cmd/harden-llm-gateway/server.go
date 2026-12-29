@@ -16,6 +16,7 @@ import (
 	"github.com/prls-co/harden-llm/internal/gateway/httpapi"
 	"github.com/prls-co/harden-llm/internal/redaction"
 	"github.com/prls-co/harden-llm/stateful"
+	"github.com/prls-co/harden-llm/stateful/admission"
 	"github.com/prls-co/harden-llm/stateful/batch"
 )
 
@@ -87,15 +88,24 @@ func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv fun
 	if temporalClient != nil {
 		defer temporalClient.Close()
 	}
-	var admission *stateful.CPAAdmission
+	var gate *admission.Gate
+	var gateEndpoint string
 	if config.batch.enabled {
 		for _, connection := range config.connections {
 			if connection.ID == config.batch.upstream {
-				admission = &stateful.CPAAdmission{Store: &batch.PostgresStore{Pool: pool}, Signals: batch.TemporalRequestSignals{Client: temporalClient}, PoolID: config.batch.poolID, Endpoint: connection.BaseURL, Logger: telemetryRuntime.Logger()}
+				bp := config.batch.policy
+				gate, err = admission.NewGate(admission.Policy{
+					Concurrency: bp.Concurrency, Burst: bp.Burst, StartRate: bp.StartRate, MaximumRate: bp.MaximumRate,
+					RefillEstimate: bp.RefillEstimate, WindowRequests: bp.WindowRequests, WindowDuration: bp.WindowDuration, RecoveryJitterMS: bp.RecoveryJitterMS,
+				}, admission.Options{PoolID: config.batch.poolID})
+				if err != nil {
+					return safeStartupError(redactor, "configure CPA admission gate", err)
+				}
+				gateEndpoint = connection.BaseURL
 			}
 		}
 	}
-	service, err := stateful.NewService(stateful.Config{Admission: admission, Client: stateful.ClientOptions{
+	service, err := stateful.NewService(stateful.Config{Gate: gate, GateEndpoint: gateEndpoint, Client: stateful.ClientOptions{
 		Connections: config.connections, DefaultConnection: config.defaultConnection,
 		EndpointPolicy: hardenllm.EndpointPolicy{
 			AllowedHosts: config.allowedHosts, PrivateAllowedHosts: config.privateAllowedHosts,

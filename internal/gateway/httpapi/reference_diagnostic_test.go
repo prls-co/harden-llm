@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/stateful"
-	"github.com/prls-co/harden-llm/stateful/batch"
 	"log/slog"
 	"net/http/httptest"
 	"strings"
@@ -19,7 +18,7 @@ import (
 func TestReferenceUnconfirmedErrorProjection(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []error{&hardenllm.ProviderError{Code: "NETWORK_ERROR", Category: "network"}, context.DeadlineExceeded, context.Canceled, &hardenllm.ProviderError{Code: "execution_unconfirmed", Category: "other"}} {
-		_, err := batch.ObserveProviderDispatch(hardenllm.ProviderResult{ProviderDispatched: true}, cause)
+		_, err := stateful.ClassifyDispatch(hardenllm.ProviderResult{ProviderDispatched: true}, cause)
 		writer := httptest.NewRecorder()
 		api := &API{logger: slog.Default()}
 		api.referenceRunFailure(writer, httptest.NewRequest("POST", "/api/v1/run", nil), err, stateful.RunOutput{RecordedRunOutput: stateful.RecordedRunOutput{Status: "failed"}, History: stateful.RecordingOutcome{Status: "saved"}})

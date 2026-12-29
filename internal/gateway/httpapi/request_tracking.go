@@ -65,10 +65,11 @@ func (api *API) requestStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (api *API) executionTimeout(timeoutMS int64) time.Duration {
+	limit := api.maxTimeout()
 	if timeoutMS == 0 {
-		return min(MaximumRunDuration, api.maxRunDuration)
+		return min(MaximumRunDuration, limit)
 	}
-	return min(time.Duration(timeoutMS)*time.Millisecond, api.maxRunDuration)
+	return min(time.Duration(timeoutMS)*time.Millisecond, limit)
 }
 func (api *API) beginTrackedCall(w http.ResponseWriter, r *http.Request, timeoutMS int64) (context.Context, *trackedCall, context.CancelFunc, bool) {
 	var values []string
@@ -204,8 +205,7 @@ func (c *trackedCall) fail(err error, result hardenllm.Result) {
 		return
 	}
 	var p *hardenllm.ProviderError
-	var uncertain interface{ InferenceUnconfirmed() bool }
-	if c.session.ProviderEntered() && ((errors.As(err, &uncertain) && uncertain.InferenceUnconfirmed()) || (errors.As(err, &p) && (p.Status == 0 || p.Status >= 500 || p.Code == "execution_unconfirmed"))) {
+	if c.session.ProviderEntered() && (stateful.IsInferenceUnconfirmed(err) || (errors.As(err, &p) && (p.Status == 0 || p.Status >= 500))) {
 		c.session.Finish("unconfirmed", "upstream_error", false)
 		return
 	}

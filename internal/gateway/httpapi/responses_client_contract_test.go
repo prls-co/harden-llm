@@ -14,7 +14,7 @@ import (
 
 	hardenllm "github.com/prls-co/harden-llm"
 	"github.com/prls-co/harden-llm/httpclient"
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful"
 )
 
 // TEST-422 / TEST-517: Preserve uncertainty from the actual gateway projection.
@@ -34,7 +34,7 @@ func TestResponsesClientGatewayUncertaintyProjection(t *testing.T) {
 			if tc.status == 429 {
 				tc.result.Stream.OutputBytes = 1
 			}
-			_, uncertain := batch.ObserveProviderDispatch(tc.result, tc.err)
+			_, uncertain := stateful.ClassifyDispatch(tc.result, tc.err)
 			var calls atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)

@@ -105,6 +105,9 @@ func projectRun(runID string, input RunInput, resolved resolvedRun, result harde
 		out.UsedRepair = out.UsedRepair || a.Repair
 		out.ProviderInvoked = out.ProviderInvoked || a.ProviderUsed
 	}
+	if err != nil && IsAdmissionTimeout(err) && len(out.Attempts) > 0 && !out.Attempts[0].ProviderUsed && !out.Attempts[0].DispatchObserved {
+		out.Attempts[0].Code = "admission_timeout"
+	}
 	if input.TimeoutMS > 0 {
 		out.OverBudgetMs = max(out.TotalCallDurationMs-int64(input.TimeoutMS), 0)
 	}

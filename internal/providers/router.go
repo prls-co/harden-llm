@@ -775,7 +775,7 @@ func collectResponsesEventStreamReaderContextWithProgress(parent, local context.
 			diagnostics.TerminalState = "failed"
 			publish()
 			streamErr := normalizeResponsesStreamError(event)
-			if cls := retry.Classify(streamErr, retry.DefaultPolicy()); diagnostics.OutputBytes > 0 && cls.Retryable && cls.Category != retry.CategoryProvider {
+			if cls := retry.Classify(streamErr, retry.DefaultPolicy()); (diagnostics.EventCount > 1 || diagnostics.OutputBytes > 0) && cls.Retryable && cls.Category != retry.CategoryProvider {
 				streamErr = unconfirmedStreamError{error: streamErr}
 			}
 			return true, streamErr

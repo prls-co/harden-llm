@@ -3,15 +3,18 @@ package stateful
 import (
 	"encoding/json"
 	"errors"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	hardenllm "github.com/prls-co/harden-llm"
-	"time"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
 type HistoryConfig struct{ Enabled bool }
 type Config struct {
-	Admission                  *CPAAdmission
+	Gate                       *admission.Gate
+	GateEndpoint               string
 	Client                     ClientOptions
 	Pool                       *pgxpool.Pool
 	Presets                    Catalog
@@ -33,20 +36,10 @@ type Service struct {
 }
 
 func NewService(config Config) (*Service, error) {
-	if config.Admission != nil {
-		copy := *config.Admission
-		if err := copy.validate(); err != nil {
-			return nil, err
+	if config.Gate != nil {
+		if gateOrigin(config.GateEndpoint) == "" {
+			return nil, errors.New("stateful: Gate requires a valid GateEndpoint origin")
 		}
-		if guarded, ok := copy.Store.(*admissionMetadataStore); ok {
-			copy.Store = guarded.RequestQueueStore
-		}
-		copy.Store = &admissionMetadataStore{RequestQueueStore: copy.Store, slots: make(chan struct{}, 2), urgent: make(chan struct{}, 2)}
-		if coalesced, ok := copy.Signals.(*admissionPoolSignals); ok {
-			copy.Signals = coalesced.next
-		}
-		copy.Signals = &admissionPoolSignals{next: copy.Signals}
-		config.Admission = &copy
 	}
 	if config.CacheTTL == 0 {
 		config.CacheTTL = defaultCacheTTL
@@ -78,12 +71,22 @@ func NewService(config Config) (*Service, error) {
 	}
 	return &Service{config: config, effects: effects, now: time.Now, newID: func() (string, error) { id, err := uuid.NewRandom(); return id.String(), err }}, nil
 }
+func (s *Service) scopedEffects(scope string) hardenllm.Options {
+	o := s.effects
+	if s.config.Gate != nil {
+		o.Executor = admissionExecutor{next: o.Executor, gate: s.config.Gate, origin: gateOrigin(s.config.GateEndpoint), scope: scope, logger: s.config.Client.Logger}
+	}
+	return o
+}
+
 func (s *Service) ClientForKey(hash string) (*hardenllm.Client, error) {
 	if !validKeyHash(hash) {
 		return nil, &OperationError{Code: "invalid_api_key", Message: "An authenticated access-key scope is required."}
 	}
 	options := s.scopedEffects(hash)
-	options.Cache = newPostgresCache(s.config.Pool, hash, credentialNamespace(options.Connections, nil), s.config.CacheTTL, s.now)
+	if s.config.Pool != nil || options.Cache == nil {
+		options.Cache = newPostgresCache(s.config.Pool, hash, credentialNamespace(options.Connections, nil), s.config.CacheTTL, s.now)
+	}
 	return hardenllm.New(options)
 }
 func checkScope(hash string) error {

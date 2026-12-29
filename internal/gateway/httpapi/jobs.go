@@ -102,7 +102,7 @@ func (api *API) createJob(w http.ResponseWriter, r *http.Request) {
 		native.Harden.TimeoutMS = 0
 		p := batch.SingleAttemptPolicy()
 		native.Harden.Recovery = &p
-		prepared, ok := prepareResponses(w, native)
+		prepared, ok := prepareResponses(w, native, MaximumRunDuration)
 		if !ok {
 			return
 		}

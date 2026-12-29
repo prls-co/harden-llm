@@ -12,65 +12,6 @@ import (
 	"github.com/prls-co/harden-llm/internal/retry"
 )
 
-func TestObserveProviderDispatchPolicyStopsOrdinaryRetry(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name           string
-		err            *hardenllm.ProviderError
-		wantKind       string
-		wantAdmission  string
-		wantRetryable  bool
-		wantRetryAfter int64
-	}{
-		{
-			name:           "503 auth_unavailable without Retry-After restricts and stops retry",
-			err:            &hardenllm.ProviderError{Status: 503, Code: "auth_unavailable"},
-			wantKind:       "policy",
-			wantAdmission:  "restricted",
-			wantRetryable:  false,
-			wantRetryAfter: 0,
-		},
-		{
-			name:           "503 auth_unavailable with Retry-After throttles and remains retryable",
-			err:            &hardenllm.ProviderError{Status: 503, Code: "auth_unavailable", RetryAfter: 3 * time.Second},
-			wantKind:       "rejected",
-			wantAdmission:  "throttled",
-			wantRetryable:  true,
-			wantRetryAfter: 3000,
-		},
-		{
-			name:           "429 insufficient_quota restricts and stops retry",
-			err:            &hardenllm.ProviderError{Status: 429, Code: "insufficient_quota"},
-			wantKind:       "policy",
-			wantAdmission:  "restricted",
-			wantRetryable:  false,
-			wantRetryAfter: 0,
-		},
-		{
-			name:           "429 rate_limit_exceeded with Retry-After throttles and remains retryable",
-			err:            &hardenllm.ProviderError{Status: 429, Code: "rate_limit_exceeded", RetryAfter: 4 * time.Second},
-			wantKind:       "rejected",
-			wantAdmission:  "throttled",
-			wantRetryable:  true,
-			wantRetryAfter: 4000,
-		},
-	}
-
-	policy := retry.DefaultPolicy()
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			out, observedErr := ObserveProviderDispatch(hardenllm.ProviderResult{ProviderDispatched: true}, tc.err)
-			if out.Kind != tc.wantKind || out.Admission != tc.wantAdmission || out.RetryAfterMS != tc.wantRetryAfter {
-				t.Fatalf("outcome = %#v, want kind=%q admission=%q retryAfterMS=%d", out, tc.wantKind, tc.wantAdmission, tc.wantRetryAfter)
-			}
-			cls := retry.Classify(observedErr, policy)
-			if cls.Retryable != tc.wantRetryable {
-				t.Fatalf("Classify(%v).Retryable = %v, want %v", observedErr, cls.Retryable, tc.wantRetryable)
-			}
-		})
-	}
-}
-
 func TestInvocationCPAResilienceIncompleteAndCancellation(t *testing.T) {
 	t.Parallel()
 	t.Run("response.incomplete is confirmed failed with reported usage and no replay", func(t *testing.T) {

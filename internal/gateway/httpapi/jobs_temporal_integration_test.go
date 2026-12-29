@@ -37,6 +37,7 @@ import (
 	"github.com/prls-co/harden-llm/internal/livecapacity"
 	"github.com/prls-co/harden-llm/internal/testfixture/native"
 	"github.com/prls-co/harden-llm/stateful"
+	"github.com/prls-co/harden-llm/stateful/admission"
 	"github.com/prls-co/harden-llm/stateful/batch"
 	"go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
@@ -684,7 +685,11 @@ func enableFixtureOrdinaryAdmission(t *testing.T, f *temporalBatchFixture) {
 	if err := stateful.ApplySchema(f.ctx, store.Pool); err != nil {
 		t.Fatal(err)
 	}
-	service, err := stateful.NewService(stateful.Config{Client: f.clientOptions, Pool: store.Pool, Admission: &stateful.CPAAdmission{Store: store, Signals: batch.TemporalRequestSignals{Client: f.temporal}, PoolID: f.activities.PoolID, Endpoint: f.clientOptions.Connections[0].BaseURL, Logger: mixedFixtureLogger(t)}})
+	gate, err := admission.NewGate(admission.DefaultPolicy(), admission.Options{PoolID: f.activities.PoolID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := stateful.NewService(stateful.Config{Client: f.clientOptions, Pool: store.Pool, Gate: gate, GateEndpoint: f.clientOptions.Connections[0].BaseURL})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -989,7 +994,11 @@ func newMixedFixtureReplica(t *testing.T, f *temporalBatchFixture) *temporalBatc
 	}
 	t.Cleanup(pool.Close)
 	store := &batch.PostgresStore{Pool: pool}
-	service, err := stateful.NewService(stateful.Config{Client: f.clientOptions, Pool: pool, Admission: &stateful.CPAAdmission{Store: store, Signals: batch.TemporalRequestSignals{Client: f.temporal}, PoolID: f.activities.PoolID, Endpoint: f.clientOptions.Connections[0].BaseURL, Logger: mixedFixtureLogger(t)}})
+	gate, err := admission.NewGate(admission.DefaultPolicy(), admission.Options{PoolID: f.activities.PoolID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := stateful.NewService(stateful.Config{Client: f.clientOptions, Pool: pool, Gate: gate, GateEndpoint: f.clientOptions.Connections[0].BaseURL})
 	if err != nil {
 		t.Fatal(err)
 	}

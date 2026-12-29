@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
 	contract "github.com/prls-co/harden-llm/api"
@@ -291,7 +292,10 @@ func rejectStoredOrStateful(writer http.ResponseWriter, fields map[string]json.R
 	return false
 }
 
-func parseHarden(value hardenRequest) (connection string, cache hardenllm.CacheMode, timeout int64, recovery hardenllm.RecoveryPolicy, diagnostics bool, err error) {
+func parseHarden(value hardenRequest, maxDuration time.Duration) (connection string, cache hardenllm.CacheMode, timeout int64, recovery hardenllm.RecoveryPolicy, diagnostics bool, err error) {
+	if maxDuration <= 0 {
+		maxDuration = MaximumRunDuration
+	}
 	if value.Cache == "" {
 		value.Cache = hardenllm.CacheModeOff
 	}
@@ -300,11 +304,11 @@ func parseHarden(value hardenRequest) (connection string, cache hardenllm.CacheM
 	default:
 		return "", "", 0, hardenllm.RecoveryPolicy{}, false, errors.New("harden.cache must be off, cache or refresh")
 	}
-	if value.TimeoutMS < 0 || value.TimeoutMS > MaximumRunDuration.Milliseconds() {
-		return "", "", 0, hardenllm.RecoveryPolicy{}, false, fmt.Errorf("harden.timeout_ms must be from 0 through %d", MaximumRunDuration.Milliseconds())
+	if value.TimeoutMS < 0 || value.TimeoutMS > maxDuration.Milliseconds() {
+		return "", "", 0, hardenllm.RecoveryPolicy{}, false, fmt.Errorf("harden.timeout_ms must be from 0 through %d", maxDuration.Milliseconds())
 	}
 	if value.TimeoutMS == 0 {
-		timeout = MaximumRunDuration.Milliseconds()
+		timeout = min(MaximumRunDuration, maxDuration).Milliseconds()
 	} else {
 		timeout = value.TimeoutMS
 	}

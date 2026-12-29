@@ -2744,7 +2744,7 @@ components:
       properties:
         upstream: {type: string, minLength: 1, maxLength: 128}
         cache: {type: string, enum: [off, cache, refresh], default: off}
-        timeout_ms: {type: integer, minimum: 0, maximum: 60000}
+        timeout_ms: {type: integer, minimum: 0, maximum: 180000}
         recovery: {$ref: '#/components/schemas/RecoveryPolicy'}
         diagnostics: {type: boolean, default: false}
       additionalProperties: false

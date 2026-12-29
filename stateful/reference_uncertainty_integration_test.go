@@ -14,10 +14,10 @@ import (
 func TestReferenceUncertaintyHistory(t *testing.T) {
 	t.Parallel()
 	pool, _ := referencePool(t, true)
-	service, store, calls, _ := referenceUncertaintyService(t, pool, "partial")
+	service, gate, calls, _ := referenceUncertaintyService(t, pool, "partial")
 	input := uncertaintyRunInput()
 	out, state, err := service.Run(t.Context(), keyHashA, input)
-	if err == nil || ProjectRunError(err).Code != "execution_unconfirmed" || out.History.Status != "saved" || calls.Load() != 1 || len(store.observations) != 1 {
+	if err == nil || ProjectRunError(err).Code != "execution_unconfirmed" || out.History.Status != "saved" || calls.Load() != 1 || gate.Snapshot().Active != 0 {
 		t.Fatal("unknown provider outcome prevented independent recording or repeated inference", err, out.History, calls.Load())
 	}
 	record, err := service.GetHistory(t.Context(), keyHashA, state.LastRunID)

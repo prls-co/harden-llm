@@ -179,16 +179,21 @@ func (record *CallRecord) acceptProviderResult(result ProviderResult, number int
 	record.ResultSource = ResultSource{Kind: ResultSourceProvider, AttemptNumber: number, Producer: &producer}
 }
 
-// Preserve effect-owned uncertainty while the logical context still determines
-// cancellation/deadline classification. A local stop is not a remote outcome.
+// Preserve effect-owned uncertainty and pre-dispatch admission timeout markers
+// while the logical context still determines cancellation/deadline classification.
 func executionContextFailure(failure, contextErr error) error {
-	if inferenceUnconfirmed(failure) {
+	if inferenceUnconfirmed(failure) || admissionTimedOut(failure) {
 		if errors.Is(failure, contextErr) {
 			return failure
 		}
 		return errors.Join(contextErr, failure)
 	}
 	return contextErr
+}
+
+func admissionTimedOut(failure error) bool {
+	var timeout interface{ AdmissionTimedOut() bool }
+	return errors.As(failure, &timeout) && timeout.AdmissionTimedOut()
 }
 
 func inferenceUnconfirmed(failure error) bool {
