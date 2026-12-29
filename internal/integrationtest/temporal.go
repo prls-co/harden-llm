@@ -4,11 +4,15 @@ package integrationtest
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"time"
+
 	"go.temporal.io/api/operatorservice/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	tlog "go.temporal.io/sdk/log"
 	"google.golang.org/protobuf/types/known/durationpb"
-	"time"
 )
 
 // TemporalLease creates a namespace only in the runner-owned test service.
@@ -22,7 +26,8 @@ func TemporalLease(t testingTB) (client.Client, string) {
 	namespace := "harden-test-" + randomLeaseToken(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	c, err := client.DialContext(ctx, client.Options{HostPort: endpoint, Namespace: namespace})
+	quietLogger := tlog.NewStructuredLogger(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+	c, err := client.DialContext(ctx, client.Options{HostPort: endpoint, Namespace: namespace, Logger: quietLogger})
 	if err != nil {
 		t.Fatalf("connect Temporal test service: %v", err)
 	}

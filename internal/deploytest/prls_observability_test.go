@@ -407,6 +407,7 @@ func TestPRLSGrafanaPrometheusAndObservability(t *testing.T) {
 	ruleFiles := stringSliceField(t, prometheus, "rule_files")
 	if !reflect.DeepEqual(ruleFiles, []string{
 		"/etc/prometheus/rules/harden-llm-artifact-lifecycle.yaml",
+		"/etc/prometheus/rules/harden-llm-cpa-gate.yaml",
 		"/etc/prometheus/rules/prls-test-observability.yaml",
 	}) {
 		t.Errorf("Prometheus rule files = %v", ruleFiles)

@@ -1,0 +1,31 @@
+groups:
+  - name: harden-llm-cpa-gate
+    interval: 30s
+    rules:
+      - alert: HardenLLMCPAGateSlotWedged
+        expr: max(hllm_cpa_gate_oldest_active_age_ms) > 360000
+        for: 1m
+        labels:
+          severity: critical
+          service: harden-llm-gateway
+        annotations:
+          summary: Harden LLM CPA admission gate slot exceeded maximum age
+          description: At least one active CPA admission lease has been held for longer than 360 seconds (300s max batch budget + 60s margin).
+      - alert: HardenLLMCPAGateWaitersStuck
+        expr: max(hllm_cpa_gate_waiters) > 0 and max(hllm_cpa_gate_active) == 0 and max(hllm_cpa_gate_cooling) == 0
+        for: 2m
+        labels:
+          severity: critical
+          service: harden-llm-gateway
+        annotations:
+          summary: Harden LLM CPA admission gate has waiters with zero active calls and no cooldown
+          description: Queued callers are waiting on the CPA admission gate for over two minutes while active leases and cooldown are both zero.
+      - alert: HardenLLMCPAGateAccountPaused
+        expr: max(hllm_cpa_gate_paused) == 1
+        for: 1m
+        labels:
+          severity: critical
+          service: harden-llm-gateway
+        annotations:
+          summary: Harden LLM CPA admission gate paused due to account or credential restriction
+          description: The shared CPA admission gate latched paused after a terminal 401/403, billing, or account policy response.

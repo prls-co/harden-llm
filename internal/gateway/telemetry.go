@@ -16,8 +16,17 @@ import (
 
 const gatewayInstrumentationName = "github.com/prls-co/harden-llm/internal/gateway"
 
+type CPAGateSnapshot struct {
+	Active            int
+	OldestActiveAgeMS int64
+	Waiters           int
+	Cooling           bool
+	Paused            bool
+}
+
 type Telemetry struct {
 	tracer       trace.Tracer
+	meter        metric.Meter
 	httpRequests metric.Int64Counter
 	httpDuration metric.Float64Histogram
 }
@@ -30,7 +39,7 @@ func NewTelemetry(tracerProvider trace.TracerProvider, meterProvider metric.Mete
 		meterProvider = metricnoop.NewMeterProvider()
 	}
 	meter := meterProvider.Meter(gatewayInstrumentationName)
-	telem := &Telemetry{tracer: tracerProvider.Tracer(gatewayInstrumentationName)}
+	telem := &Telemetry{tracer: tracerProvider.Tracer(gatewayInstrumentationName), meter: meter}
 	var err error
 	if telem.httpRequests, err = meter.Int64Counter("harden_llm.http.requests"); err != nil {
 		return nil, err
@@ -39,6 +48,49 @@ func NewTelemetry(tracerProvider trace.TracerProvider, meterProvider metric.Mete
 		return nil, err
 	}
 	return telem, nil
+}
+
+func (telemetry *Telemetry) RegisterCPAGate(observe func() CPAGateSnapshot) error {
+	if telemetry == nil || telemetry.meter == nil || observe == nil {
+		return nil
+	}
+	active, err := telemetry.meter.Int64ObservableGauge("hllm_cpa_gate_active")
+	if err != nil {
+		return err
+	}
+	oldestAge, err := telemetry.meter.Int64ObservableGauge("hllm_cpa_gate_oldest_active_age_ms", metric.WithUnit("ms"))
+	if err != nil {
+		return err
+	}
+	waiters, err := telemetry.meter.Int64ObservableGauge("hllm_cpa_gate_waiters")
+	if err != nil {
+		return err
+	}
+	cooling, err := telemetry.meter.Int64ObservableGauge("hllm_cpa_gate_cooling")
+	if err != nil {
+		return err
+	}
+	paused, err := telemetry.meter.Int64ObservableGauge("hllm_cpa_gate_paused")
+	if err != nil {
+		return err
+	}
+	_, err = telemetry.meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		s := observe()
+		var cVal, pVal int64
+		if s.Cooling {
+			cVal = 1
+		}
+		if s.Paused {
+			pVal = 1
+		}
+		o.ObserveInt64(active, int64(s.Active))
+		o.ObserveInt64(oldestAge, s.OldestActiveAgeMS)
+		o.ObserveInt64(waiters, int64(s.Waiters))
+		o.ObserveInt64(cooling, cVal)
+		o.ObserveInt64(paused, pVal)
+		return nil
+	}, active, oldestAge, waiters, cooling, paused)
+	return err
 }
 
 func (telemetry *Telemetry) StartHTTP(ctx context.Context, method string) (context.Context, func(string, int)) {

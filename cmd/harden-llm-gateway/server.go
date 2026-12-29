@@ -115,6 +115,17 @@ func runGatewayServer(ctx context.Context, stdout, stderr io.Writer, getenv func
 	if err != nil {
 		return safeStartupError(redactor, "configure HTTP telemetry", err)
 	}
+	if gate != nil {
+		if err := telemetry.RegisterCPAGate(func() gateway.CPAGateSnapshot {
+			s := gate.Snapshot()
+			return gateway.CPAGateSnapshot{
+				Active: s.Active, OldestActiveAgeMS: s.OldestActiveAgeMS,
+				Waiters: s.Waiters, Cooling: s.Cooling, Paused: s.Paused,
+			}
+		}); err != nil {
+			return safeStartupError(redactor, "configure CPA gate telemetry", err)
+		}
+	}
 	var accepting atomic.Bool
 	var jobAPI httpapi.BatchService
 	if batchRuntime != nil {

@@ -146,7 +146,7 @@ func BatchWorkflow(ctx workflow.Context, input WorkflowState) error {
 
 	launchReconcile = func(idx int, claimID string, terminal *Outcome) {
 		activeCount++
-		eventsEst += 3
+		eventsEst += 5
 		ref := Ref{Scope: job.Scope, JobID: job.JobID, Index: idx}
 		fut := workflow.ExecuteActivity(metaCtx, a.SettleItem, ReconcileItemInput{Ref: ref, ClaimID: claimID, Terminal: terminal})
 		selector.AddFuture(fut, func(f workflow.Future) {
@@ -172,7 +172,7 @@ func BatchWorkflow(ctx workflow.Context, input WorkflowState) error {
 		claimID := claimIDForAttempt(job.JobID, idx, nextAttempt)
 		activeClaims[idx] = claimID
 		activeCount++
-		eventsEst += 3
+		eventsEst += 5
 		ref := Ref{Scope: job.Scope, JobID: job.JobID, Index: idx}
 		fut := workflow.ExecuteActivity(execCtx, a.ExecuteItem, ExecuteItemInput{Ref: ref, ClaimID: claimID})
 		selector.AddFuture(fut, func(f workflow.Future) {
@@ -194,9 +194,13 @@ func BatchWorkflow(ctx workflow.Context, input WorkflowState) error {
 		})
 	}
 
+	rolloverLimit := maxEvents
+	if rolloverLimit > MaxActiveItems*6 {
+		rolloverLimit -= MaxActiveItems * 6
+	}
 	shouldContinueAsNew := func() bool {
 		info := workflow.GetInfo(ctx)
-		return info.GetCurrentHistoryLength() >= maxEvents || info.GetContinueAsNewSuggested() || eventsEst >= maxEvents
+		return info.GetCurrentHistoryLength() >= rolloverLimit || info.GetContinueAsNewSuggested() || eventsEst >= rolloverLimit
 	}
 
 	for {

@@ -603,117 +603,113 @@ test("TEST-234 compares resolved physical network names and detects real members
 });
 
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-260 TEST-450
-const batchWorker = "harden-llm-batch-worker";
-function batchApplyFixture(t, {existing = false, inspectFailure = false, listFailure = false, foreign = false, schemaExit = 0, change = () => {}} = {}) {
+const retiredBatchWorker = "harden-llm-batch-worker";
+function batchApplyFixture(t, {schemaExit = 0, current = false, change = () => {}} = {}) {
   const release = "b".repeat(40);
-  const descriptor = candidateDescriptorFor(t, {desiredRelease: release});
+  const descriptor = candidateDescriptorFor(t, {
+    desiredRelease: release,
+    runtimeRelease: current ? release : "old-release",
+    runtimeImageVersion: current ? release : "old-release",
+  });
   descriptor.composeFiles.push("deploy/batch/compose.yml");
-  descriptor.services[batchWorker] = {
-    ...structuredClone(descriptor.services["harden-llm-gateway"]),
-    container: "harden-llm-harden-llm-batch-worker-1",
-    allowedDifferenceFields: ["environment", "image", "identity", "runtime", "stop-grace-period"],
-  };
-  descriptor.serviceEnvironmentOverrides[batchWorker] = {HARDEN_LLM_RELEASE: release};
-  descriptor.serviceImageOverrides[batchWorker] = "harden-llm-gateway:fixture";
+  descriptor.services["harden-llm-gateway"].allowedDifferenceFields = ["environment", "image", "identity", "networks", "stop-grace-period"];
   const model = candidateComposeModel(descriptor.composeRoot, release);
+  model.networks["batch-temporal"] = {name: "harden-llm_batch-temporal", external: true};
   const gateway = model.services["harden-llm-gateway"];
+  gateway.networks["batch-temporal"] = {};
+  gateway.stop_grace_period = "5m30s";
   Object.assign(gateway.environment, {
     HARDEN_LLM_BATCH_ENABLED: "true", HARDEN_LLM_TEMPORAL_ADDRESS: "temporal:7233",
-    HARDEN_LLM_TEMPORAL_NAMESPACE: "hllm-production", HARDEN_LLM_BATCH_TASK_QUEUE: "hllm-batch",
+    HARDEN_LLM_TEMPORAL_NAMESPACE: "hllm-production", HARDEN_LLM_BATCH_TASK_QUEUE: "harden-llm-batch-v3",
     HARDEN_LLM_BATCH_POOL_ID: "production-cpa", HARDEN_LLM_BATCH_UPSTREAM: "cpa",
     HARDEN_LLM_BATCH_CONCURRENCY: "128", HARDEN_LLM_ARTIFACT_ENDPOINT: "http://garage:3900",
     HARDEN_LLM_ARTIFACT_BUCKET: "hllm-artifacts", CPA_API_KEY: "synthetic-upstream-token",
   });
-  model.services[batchWorker] = {...structuredClone(gateway), command: ["worker"], healthcheck: {disable: true}, stop_grace_period: "2m0s"};
-  const worker = candidateRuntimeContainer({...descriptor.__candidateFixture, service: batchWorker});
-  worker.Config.Cmd = ["worker"];
-  worker.Config.Healthcheck = {Test: ["NONE"]};
-  worker.Config.StopTimeout = 120;
-  worker.Config.Env = Object.entries(gateway.environment).map(([k,v]) => `${k}=${v}`);
-  worker.State = {Status: "running"};
-  if (foreign) worker.Config.Labels["com.docker.compose.project"] = "another-owner";
-  change(model, descriptor, worker);
+  const runtime = candidateRuntimeContainer({...descriptor.__candidateFixture, service: "harden-llm-gateway"});
+  runtime.Config.StopTimeout = current ? 330 : 70;
+  runtime.NetworkSettings.Networks = current
+    ? {"harden-llm_default": {}, "harden-llm_batch-temporal": {}}
+    : {"harden-llm_default": {}};
+  runtime.Config.Env = current
+    ? Object.entries(gateway.environment).map(([k, v]) => `${k}=${v}`)
+    : [`HARDEN_LLM_RELEASE=old-release`, `HARDEN_LLM_DATABASE_URL=${gateway.environment.HARDEN_LLM_DATABASE_URL}`];
+  change(model, descriptor, runtime);
   validateDescriptor(descriptor);
   const calls = [];
   const run = (_bin, args) => {
     calls.push([...args]);
     if (args.includes("config")) return {status: 0, stdout: JSON.stringify(model)};
     if (args.includes("image")) return {status: 0, stdout: args.some(a => a.includes("org.opencontainers.image.version")) ? `${descriptor.__candidateFixture.image}|${release}\n` : `${descriptor.__candidateFixture.image}\n`};
-    if (args.includes("ls")) return {status: listFailure ? 1 : 0, stdout: existing ? descriptor.services[batchWorker].container + "\n" : "unrelated-container\n"};
-    if (args.includes("inspect")) return {status: !existing || inspectFailure ? 1 : 0, stdout: JSON.stringify([worker])};
+    if (args.includes("inspect")) return {status: 0, stdout: JSON.stringify([runtime])};
     if (args.includes("run")) return {status: schemaExit, stderr: "synthetic-upstream-token"};
-    if (args.includes("up")) { existing = true; return {status: 0}; }
+    if (args.includes("up")) {
+      runtime.Config.Labels["org.opencontainers.image.version"] = release;
+      runtime.Config.Env = Object.entries(gateway.environment).map(([k, v]) => `${k}=${v}`);
+      runtime.Config.StopTimeout = 330;
+      runtime.NetworkSettings.Networks = {"harden-llm_default": {}, "harden-llm_batch-temporal": {}};
+      runtime.State = {Status: "running", Health: {Status: "healthy"}};
+      return {status: 0};
+    }
     throw new Error("unexpected test command");
   };
-  return {descriptor, model, worker, run, calls, release};
+  return {descriptor, model, runtime, run, calls, release};
 }
 
-test("TEST-260 batch overlay is an exact opt-in graph, not an arbitrary file extension", t => {
+test("TEST-260 batch overlay is an exact opt-in graph and rejects retired harden-llm-batch-worker", t => {
   const f = batchApplyFixture(t);
   for (const files of [
     [...f.descriptor.composeFiles, "untrusted.yml"],
     ["docker-compose.yml", "deploy/batch/compose.yml", "deploy/frontend/compose.frontend.yml"],
-    ["docker-compose.yml", "deploy/frontend/compose.frontend.yml"],
   ]) assert.throws(() => validateDescriptor({...f.descriptor, composeFiles: files}), /approved graph|batch/);
+  assert.throws(() => validateDescriptor({
+    ...f.descriptor,
+    services: {...f.descriptor.services, [retiredBatchWorker]: structuredClone(f.descriptor.services["harden-llm-gateway"])},
+  }), /harden-llm-batch-worker|retired/);
+  const baseWithWorker = candidateDescriptorFor(t);
+  baseWithWorker.services[retiredBatchWorker] = structuredClone(baseWithWorker.services["harden-llm-gateway"]);
+  assert.throws(() => validateDescriptor(baseWithWorker), /harden-llm-batch-worker|retired/);
 });
 
-test("TEST-450 first worker installation runs schema before only the explicitly selected worker", t => {
+test("TEST-450 single-gateway batch apply runs schema before gateway with HTTP wait and 330s grace", t => {
   const f = batchApplyFixture(t);
-  assert.equal(runApply(f.descriptor, [batchWorker], f.run, {expectedRelease: f.release}).applied, true);
+  assert.equal(runApply(f.descriptor, ["harden-llm-gateway"], f.run, {expectedRelease: f.release}).applied, true);
   const mutations = f.calls.filter(a => a.includes("up") || a.includes("run"));
   assert.equal(mutations.length, 2);
   assert.deepEqual(mutations[0].slice(-6), ["run", "--rm", "--no-deps", "--pull", "never", "gateway-schema"]);
-  assert.deepEqual(mutations[1].slice(-1), [batchWorker]);
+  assert.deepEqual(mutations[1].slice(-1), ["harden-llm-gateway"]);
   assert(mutations[1].includes("--no-deps"));
-  assert(!mutations[1].includes("--wait"), "Compose --wait requires a health check even for the disabled worker");
-  assert(!mutations[1].includes("harden-llm-gateway"));
-  assert.equal(runCheck(f.descriptor, {services: [batchWorker], expectedRelease: f.release, run: f.run}).differences.length, 0);
+  assert(mutations[1].includes("--wait"), "single-gateway batch runtime retains HTTP healthcheck wait");
+  assert.equal(runCheck(f.descriptor, {services: ["harden-llm-gateway"], expectedRelease: f.release, run: f.run}).differences.length, 0);
   assert(!JSON.stringify(f.calls).includes("synthetic-upstream-token"));
 });
 
 for (const [name, options] of [
-  ["daemon inspection failure for an existing worker", {existing: true, inspectFailure: true}],
-  ["unavailable container listing", {listFailure: true}],
-  ["foreign Compose ownership", {existing: true, foreign: true}],
   ["schema failure", {schemaExit: 1}],
-  ["different image reference", {change: m => m.services[batchWorker].image = "other:fixture"}],
-  ["different database", {change: m => m.services[batchWorker].environment.HARDEN_LLM_DATABASE_URL = "other"}],
-  ["different namespace", {change: m => m.services[batchWorker].environment.HARDEN_LLM_TEMPORAL_NAMESPACE = "other"}],
-  ["different policy", {change: m => m.services[batchWorker].environment.HARDEN_LLM_BATCH_CONCURRENCY = "64"}],
-  ["different upstream credential", {change: m => m.services[batchWorker].environment.CPA_API_KEY = "other"}],
-  ["different artifact authority", {change: m => m.services[batchWorker].environment.HARDEN_LLM_ARTIFACT_BUCKET = "other"}],
-]) test(`TEST-260 batch deployment rejects ${name} before worker startup`, t => {
+  ["retired batch worker service in rendered model", {change: m => m.services[retiredBatchWorker] = structuredClone(m.services["harden-llm-gateway"])}],
+  ["disabled batch flag", {change: m => m.services["harden-llm-gateway"].environment.HARDEN_LLM_BATCH_ENABLED = "false"}],
+  ["missing temporal namespace", {change: m => delete m.services["harden-llm-gateway"].environment.HARDEN_LLM_TEMPORAL_NAMESPACE}],
+  ["missing batch task queue", {change: m => delete m.services["harden-llm-gateway"].environment.HARDEN_LLM_BATCH_TASK_QUEUE}],
+  ["missing batch pool ID", {change: m => delete m.services["harden-llm-gateway"].environment.HARDEN_LLM_BATCH_POOL_ID}],
+  ["missing batch upstream", {change: m => delete m.services["harden-llm-gateway"].environment.HARDEN_LLM_BATCH_UPSTREAM}],
+  ["missing artifact bucket", {change: m => delete m.services["harden-llm-gateway"].environment.HARDEN_LLM_ARTIFACT_BUCKET}],
+  ["missing batch-temporal network", {change: m => delete m.services["harden-llm-gateway"].networks["batch-temporal"]}],
+]) test(`TEST-260 single-gateway batch deployment rejects ${name} before gateway startup`, t => {
   const f = batchApplyFixture(t, options);
   let error;
-  try { runApply(f.descriptor, [batchWorker], f.run, {expectedRelease: f.release}); } catch (e) { error = e; }
+  try { runApply(f.descriptor, ["harden-llm-gateway"], f.run, {expectedRelease: f.release}); } catch (e) { error = e; }
   assert(error);
   assert(!f.calls.some(a => a.includes("up")));
   assert(!String(error).includes("synthetic-upstream-token"));
 });
 
-test("TEST-260 worker apply requires an explicit release and missing-runtime approval", t => {
-  const f = batchApplyFixture(t);
-  assert.throws(() => runApply(f.descriptor, [batchWorker], f.run), /expected.release/);
-  assert.equal(f.calls.length, 0);
-  f.descriptor.services[batchWorker].allowedDifferenceFields = ["environment", "image", "identity"];
-  assert.throws(() => runApply(f.descriptor, [batchWorker], f.run, {expectedRelease: f.release}), /unapproved difference/);
-  assert(!f.calls.some(a => a.includes("up") || a.includes("run")));
-});
-
-test("TEST-260 worker installation must precede the gateway rather than share an apply", t => {
-  const f = batchApplyFixture(t);
-  assert.throws(() => runApply(f.descriptor, [batchWorker, "harden-llm-gateway"], f.run, {expectedRelease: f.release}), /worker.*separately|worker.*before/);
-  assert.equal(f.calls.length, 0);
-});
-
-test("TEST-260 running worker uses its process health while gateway still requires HTTP health", t => {
-  const f = batchApplyFixture(t, {existing: true});
-  assert.deepEqual(runCheck(f.descriptor, {services: [batchWorker], expectedRelease: f.release, run: f.run}).differences, []);
-  f.worker.State.Status = "exited";
-  assert(runCheck(f.descriptor, {services: [batchWorker], expectedRelease: f.release, run: f.run}).differences.includes(`${batchWorker}.candidate.runtime-state`));
-  f.worker.State.Status = "running";
-  f.worker.Config.StopTimeout = 30;
-  assert(runCheck(f.descriptor, {services: [batchWorker], expectedRelease: f.release, run: f.run}).differences.includes(`${batchWorker}.stop-grace-period`));
+test("TEST-260 single-gateway batch runtime enforces HTTP health and 330s stop grace period", t => {
+  const f = batchApplyFixture(t, {current: true});
+  assert.deepEqual(runCheck(f.descriptor, {services: ["harden-llm-gateway"], expectedRelease: f.release, run: f.run}).differences, []);
+  f.runtime.State.Health.Status = "unhealthy";
+  assert(runCheck(f.descriptor, {services: ["harden-llm-gateway"], expectedRelease: f.release, run: f.run}).differences.includes("harden-llm-gateway.candidate.runtime-health"));
+  f.runtime.State.Health.Status = "healthy";
+  f.runtime.Config.StopTimeout = 70;
+  assert(runCheck(f.descriptor, {services: ["harden-llm-gateway"], expectedRelease: f.release, run: f.run}).differences.includes("harden-llm-gateway.stop-grace-period"));
 });
 
 test("TEST-234 multiple logical aliases for the same physical network compare once", t => {

@@ -55,7 +55,7 @@ func renderCompose(t *testing.T, root string, files ...string) map[string]any {
 	return renderComposeWithEnvironment(t, root, composeContractEnvironment(), files...)
 }
 
-// TEST-479 also checks the effective, explicitly opted-in worker composition.
+// TEST-479 also checks the effective, explicitly opted-in single-gateway batch overlay.
 func TestBatchOverlayReusesGatewayEffectsAndPrivateTemporal(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", ".."))
 	env := append(composeContractEnvironment(),
@@ -66,27 +66,33 @@ func TestBatchOverlayReusesGatewayEffectsAndPrivateTemporal(t *testing.T) {
 		"HARDEN_LLM_BATCH_UPSTREAM=cpa")
 	model := renderComposeWithEnvironment(t, root, env, filepath.Join(root, "docker-compose.yml"), filepath.Join(root, "deploy/batch/compose.yml"))
 	services := objectField(t, model, "services")
-	api := asObject(t, services["harden-llm-gateway"], "gateway")
-	w := asObject(t, services["harden-llm-batch-worker"], "worker")
-	apiEnv, workerEnv := environmentValueMap(t, api["environment"]), environmentValueMap(t, w["environment"])
-	if api["image"] != w["image"] || fmt.Sprint(w["command"]) != "[worker]" {
-		t.Fatal("worker must run the same backend image")
-	}
-	for _, key := range []string{"HARDEN_LLM_DATABASE_URL", "HARDEN_LLM_DATABASE_POOL_SIZE", "HARDEN_LLM_ARTIFACT_ENDPOINT", "HARDEN_LLM_ARTIFACT_BUCKET", "HARDEN_LLM_ARTIFACT_ACCESS_KEY_ID", "HARDEN_LLM_ARTIFACT_SECRET_ACCESS_KEY", "HARDEN_LLM_TOKEN", "CPA_API_KEY", "HARDEN_LLM_TEMPORAL_ADDRESS", "HARDEN_LLM_TEMPORAL_NAMESPACE", "HARDEN_LLM_BATCH_TASK_QUEUE", "HARDEN_LLM_BATCH_POOL_ID", "HARDEN_LLM_BATCH_WINDOW_REQUESTS"} {
-		if apiEnv[key] == "" || apiEnv[key] != workerEnv[key] {
-			t.Errorf("worker effect configuration differs at %s", key)
-		}
-	}
-	if workerEnv["HARDEN_LLM_BATCH_ENABLED"] != "true" || asObject(t, w["healthcheck"], "worker healthcheck")["disable"] != true {
-		t.Fatal("worker must explicitly enable jobs without an HTTP healthcheck")
-	}
-	for _, service := range []map[string]any{api, w} {
-		if _, ok := objectField(t, service, "networks")["batch-temporal"]; !ok {
-			t.Fatal("both API and worker require the existing private Temporal network")
-		}
+	if _, exists := services["harden-llm-batch-worker"]; exists {
+		t.Fatal("retired harden-llm-batch-worker service must not exist in deploy/batch/compose.yml")
 	}
 	if _, ok := services["temporal"]; ok {
 		t.Fatal("overlay must reuse Temporal rather than start another service")
+	}
+	api := asObject(t, services["harden-llm-gateway"], "gateway")
+	apiEnv := environmentValueMap(t, api["environment"])
+	for _, key := range []string{"HARDEN_LLM_DATABASE_URL", "HARDEN_LLM_DATABASE_POOL_SIZE", "HARDEN_LLM_ARTIFACT_ENDPOINT", "HARDEN_LLM_ARTIFACT_BUCKET", "HARDEN_LLM_ARTIFACT_ACCESS_KEY_ID", "HARDEN_LLM_ARTIFACT_SECRET_ACCESS_KEY", "HARDEN_LLM_TOKEN", "CPA_API_KEY", "HARDEN_LLM_TEMPORAL_ADDRESS", "HARDEN_LLM_TEMPORAL_NAMESPACE", "HARDEN_LLM_BATCH_TASK_QUEUE", "HARDEN_LLM_BATCH_POOL_ID", "HARDEN_LLM_BATCH_UPSTREAM", "HARDEN_LLM_BATCH_WINDOW_REQUESTS"} {
+		if apiEnv[key] == "" {
+			t.Errorf("single-gateway batch overlay missing required %s", key)
+		}
+	}
+	if apiEnv["HARDEN_LLM_BATCH_ENABLED"] != "true" {
+		t.Fatalf("HARDEN_LLM_BATCH_ENABLED = %q, want true", apiEnv["HARDEN_LLM_BATCH_ENABLED"])
+	}
+	if apiEnv["HARDEN_LLM_BATCH_TASK_QUEUE"] != "harden-llm-batch-v3" {
+		t.Fatalf("HARDEN_LLM_BATCH_TASK_QUEUE = %q, want harden-llm-batch-v3", apiEnv["HARDEN_LLM_BATCH_TASK_QUEUE"])
+	}
+	if got := fmt.Sprint(api["stop_grace_period"]); got != "5m30s" {
+		t.Fatalf("batch gateway stop_grace_period = %q, want 5m30s (330s)", got)
+	}
+	if hc := asObject(t, api["healthcheck"], "gateway healthcheck"); hc["disable"] == true {
+		t.Fatal("single-gateway batch runtime must retain HTTP healthcheck")
+	}
+	if _, ok := objectField(t, api, "networks")["batch-temporal"]; !ok {
+		t.Fatal("gateway requires the existing private batch-temporal network")
 	}
 }
 
@@ -185,6 +191,9 @@ func assertEffectiveTopology(t *testing.T, config map[string]any) {
 		}
 	}
 	gateway := asObject(t, services["harden-llm-gateway"], "gateway")
+	if got := fmt.Sprint(gateway["stop_grace_period"]); got != "3m15s" {
+		t.Errorf("base gateway stop_grace_period = %q, want 3m15s (195s)", got)
+	}
 	build := asObject(t, gateway["build"], "gateway build")
 	if !valueContains(build["secrets"], "private_module_token") {
 		t.Errorf("gateway build secrets = %#v, want private_module_token", build["secrets"])

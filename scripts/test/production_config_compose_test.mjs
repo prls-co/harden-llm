@@ -87,7 +87,7 @@ test("TEST-235 native Compose resolution preserves quoting, empties, precedence,
   assert.equal(model.services.probe.image, "alpine:3.20");
 });
 
-test("TEST-235 repository batch overlay resolves with shared authority, worker command and independent health", t => {
+test("TEST-235 repository base and batch overlays enforce 195s/330s grace periods and single-gateway batch authority", t => {
   const directory = mkdtempSync(path.join(tmpdir(), "harden-llm-batch-compose-"));
   t.after(() => rmSync(directory, {recursive: true, force: true}));
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -108,25 +108,41 @@ test("TEST-235 repository batch overlay resolves with shared authority, worker c
   const envText = values => Object.entries(values).map(([key, value]) => `${key}=${JSON.stringify(value)}`).join("\n") + "\n";
   const identity = {container: "unused-config-only", expectedImage: "sha256:" + "a".repeat(64), manageable: true,
     identityEnvironment: {}, ignoredEnvironmentKeys: [], allowedDifferenceFields: ["environment"], compareMountContents: false};
+  const baseDescriptor = validateDescriptor({
+    schemaVersion: 1, project: "harden-llm", dockerContext: "default", composeRoot: root, applicationRoot: root,
+    composeFiles: ["docker-compose.yml", "deploy/frontend/compose.frontend.yml"], requiredVariables: [],
+    productionEnvFile: privateFile(path.join(directory, "base-production.env"), envText(production)),
+    observabilityEnvFile: privateFile(path.join(directory, "base-observability.env"), "# all synthetic values\n"),
+    sharedApplicationEnvFile: privateFile(path.join(directory, "base-shared.env"), envText(shared)),
+    services: {"harden-llm-gateway": identity},
+    serviceImageOverrides: {"harden-llm-gateway": "harden-llm-gateway:fixture"},
+  });
+  const baseCheck = runCheck(baseDescriptor, {services: ["harden-llm-gateway"], resolveOnly: true});
+  assert.equal(baseCheck.resolved.model.services["harden-llm-gateway"].stop_grace_period, "3m15s");
+
   const descriptor = validateDescriptor({
     schemaVersion: 1, project: "harden-llm", dockerContext: "default", composeRoot: root, applicationRoot: root,
     composeFiles: [...BATCH_COMPOSE_FILE_ORDER], requiredVariables: [],
     productionEnvFile: privateFile(path.join(directory, "production.env"), envText(production)),
     observabilityEnvFile: privateFile(path.join(directory, "observability.env"), "# all synthetic values in production fixture\n"),
     sharedApplicationEnvFile: privateFile(path.join(directory, "shared.env"), envText(shared)),
-    services: {"harden-llm-gateway": identity, "harden-llm-batch-worker": {...identity}},
-    serviceImageOverrides: {"harden-llm-gateway": "harden-llm-gateway:fixture", "harden-llm-batch-worker": "harden-llm-gateway:fixture"},
+    services: {"harden-llm-gateway": identity},
+    serviceImageOverrides: {"harden-llm-gateway": "harden-llm-gateway:fixture"},
   });
+  assert.throws(() => validateDescriptor({
+    ...descriptor,
+    services: {"harden-llm-gateway": identity, "harden-llm-batch-worker": {...identity}},
+  }), /harden-llm-batch-worker|retired/);
+
   const {resolved, runtimeVerified} = runCheck(descriptor, {services: ["harden-llm-gateway"], resolveOnly: true});
   assert.equal(runtimeVerified, false);
-  const gateway = resolved.model.services["harden-llm-gateway"], worker = resolved.model.services["harden-llm-batch-worker"];
-  assert.equal(worker.image, gateway.image);
+  const gateway = resolved.model.services["harden-llm-gateway"];
+  assert.equal(resolved.model.services["harden-llm-batch-worker"], undefined);
   assert.equal(resolved.model.services["gateway-schema"].image, gateway.image);
-  assert.deepEqual(worker.command, ["worker"]);
-  assert.equal(worker.healthcheck.disable, true);
   assert.notEqual(gateway.healthcheck.disable, true);
-  assert.equal(worker.stop_grace_period, "2m0s");
-  assert.equal(worker.environment.HARDEN_LLM_SERVICE_NAME, "harden-llm-batch-worker");
-  assert.equal(worker.environment.CPA_API_KEY, shared.CPA_API_KEY);
-  assert.deepEqual(worker.volumes, gateway.volumes);
+  assert.equal(gateway.stop_grace_period, "5m30s");
+  assert.equal(gateway.environment.HARDEN_LLM_BATCH_ENABLED, "true");
+  assert.equal(gateway.environment.HARDEN_LLM_BATCH_TASK_QUEUE, "harden-llm-batch-v3");
+  assert.equal(gateway.environment.CPA_API_KEY, shared.CPA_API_KEY);
+  assert.ok(Object.hasOwn(gateway.networks, "batch-temporal"));
 });

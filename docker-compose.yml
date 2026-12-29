@@ -70,7 +70,7 @@ services:
       timeout: 3s
       retries: 18
       start_period: 20s
-    stop_grace_period: 70s
+    stop_grace_period: 195s
 
   gateway-schema:
     <<: *service-defaults
