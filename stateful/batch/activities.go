@@ -5,16 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
+	"github.com/prls-co/harden-llm/stateful"
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/worker"
 )
 
 type TemporalStarter struct {
@@ -23,7 +24,11 @@ type TemporalStarter struct {
 }
 
 func (t TemporalStarter) Start(ctx context.Context, j JobRef) error {
-	_, err := t.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{ID: j.WorkflowID, TaskQueue: t.TaskQueue, WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE}, BatchWorkflowName, j)
+	_, err := t.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                    j.WorkflowID,
+		TaskQueue:             t.TaskQueue,
+		WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+	}, BatchWorkflowName, WorkflowState{Job: j})
 	var duplicate *serviceerror.WorkflowExecutionAlreadyStarted
 	if errors.As(err, &duplicate) {
 		return nil
@@ -32,110 +37,100 @@ func (t TemporalStarter) Start(ctx context.Context, j JobRef) error {
 }
 
 type Activities struct {
-	Store     Store
-	Artifacts Artifacts
-	Execute   Executor
-	Encode    Encoder
-	Temporal  client.Client
-	TaskQueue string
-	PoolID    string
-	Policy    Policy
-	Logger    *slog.Logger
-	wakeHints poolWakeHints
+	Store       Store
+	Artifacts   Artifacts
+	Execute     Executor
+	Encode      Encoder
+	Logger      *slog.Logger
+	StopTimeout time.Duration // 0 defaults to MaximumGenerationBudget+15s; <0 disables graceful drain wait for crash tests
 }
 
-func (a *Activities) Enqueue(ctx context.Context, j JobRef) error {
-	store, ok := a.Store.(QueueStore)
-	if !ok || a.Temporal == nil {
-		return ErrUnavailable
-	}
-	marker, err := store.PoolGeneration(ctx, a.PoolID)
-	if errors.Is(err, ErrNotFound) {
-		if err := store.EnsurePool(ctx, a.PoolID, 1); err != nil {
-			return err
-		}
-		marker, err = store.PoolGeneration(ctx, a.PoolID)
-	}
-	if err != nil {
-		return err
-	}
-	if err := store.AttachJob(ctx, a.PoolID, marker.Generation, j); err != nil {
-		return err
-	}
-	name := DispatcherWorkflowName
-	var input interface{} = DispatcherState{Controller: NewController(a.Policy)}
-	reuse := enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE
-	if marker.Generation >= 2 {
-		name = PoolWorkflowName
-		input = NewPoolState(a.PoolID, marker.Generation, a.Policy)
-		reuse = enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
-	}
-	_, err = a.Temporal.SignalWithStartWorkflow(ctx, "hllm-cpa-pool-v1/"+a.PoolID, enqueueSignal, j, client.StartWorkflowOptions{TaskQueue: a.TaskQueue, WorkflowIDReusePolicy: reuse}, name, input)
-	return err
+type ExecuteItemInput struct {
+	Ref     Ref
+	ClaimID string
 }
-
-func (a *Activities) Status(ctx context.Context, j JobRef) (Status, error) {
-	return a.Store.Status(ctx, j.Scope, j.JobID)
+type ExecuteItemResult struct {
+	Outcome Outcome
+	Settled bool
 }
-func (a *Activities) Expire(ctx context.Context, j JobRef) error { return a.Store.Expire(ctx, j) }
-func (a *Activities) Record(ctx context.Context, r Ref, o Outcome) (Counts, error) {
-	return a.Store.Record(ctx, r, o)
+type ReconcileItemInput struct {
+	Ref      Ref
+	ClaimID  string
+	Terminal *Outcome
 }
-func (a *Activities) Cooldown(ctx context.Context, u CooldownUpdate) error {
-	return a.Store.Cooldown(ctx, u.Jobs, u.Reason, u.Next)
+type ReconcileItemResult struct {
+	Outcome         Outcome
+	NeverDispatched bool
 }
 
 var safeErrorCode = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-func (a *Activities) Generate(ctx context.Context, r Ref) (out Outcome, returnErr error) {
+func (a *Activities) ListPending(ctx context.Context, j JobRef) ([]PendingItem, error) {
+	return a.Store.ListPending(ctx, j)
+}
+
+func (a *Activities) ExpireJob(ctx context.Context, j JobRef) error {
+	return a.Store.ExpireJob(ctx, j)
+}
+
+func safeHeartbeat(ctx context.Context, details any) {
+	defer func() { _ = recover() }()
+	activity.RecordHeartbeat(ctx, details)
+}
+
+// ExecuteItem runs at-most-once inference through stateful.Service with
+// WithBeforeDispatch fencing MarkDispatched after gate.Acquire, writes raw JSON
+// to Garage (item-%04d-%s.json), and settles directly on the happy path.
+func (a *Activities) ExecuteItem(ctx context.Context, in ExecuteItemInput) (ExecuteItemResult, error) {
 	started := time.Now()
-	out.Kind = "failed"
-	defer func() {
-		if a.Logger != nil {
-			code := ""
-			status := 0
-			if out.Error != nil {
-				code = out.Error.Code
-				status = out.Error.HTTPStatus
-			}
-			level := slog.LevelInfo
-			if out.Kind == "policy" {
-				level = slog.LevelError
-			}
-			a.Logger.Log(ctx, level, "batch provider attempt completed", "job_id", r.JobID, "item", r.Index, "attempt", out.Attempt, "kind", out.Kind, "code", code, "http_status", status, "cpa_request_id", out.ProviderRequestID, "retry_after_ms", out.RetryAfterMS, "started_at", out.StartedAt, "finished_at", out.FinishedAt, "retry_wait_ms", out.RetryWaitMS, "queue_ms", out.QueueMS, "generation_ms", out.DurationMS, "generation_budget_ms", out.GenerationBudgetMS, "generation_deadline_at", out.GenerationDeadline, "admission", out.Admission, "headers_ms", out.HeadersMS, "first_output_ms", out.FirstOutputMS, "input_tokens", out.InputTokens, "output_tokens", out.OutputTokens, "reasoning_tokens", out.ReasoningTokens, "cpa_internal_attempts", out.CPAInternalAttempts)
-		}
-	}()
-	item, err := a.Store.Begin(ctx, r)
+	item, err := a.Store.Load(ctx, in.Ref)
 	if err != nil {
-		return Outcome{Kind: "failed", Error: &ItemError{Code: "item_unavailable", Message: "Could not start the stored item."}}, nil
+		return ExecuteItemResult{}, err
 	}
 	if item.State == "succeeded" || item.State == "failed" {
-		return item.Outcome, nil
+		return ExecuteItemResult{Outcome: item.Outcome, Settled: true}, nil
 	}
-	out.Attempt = item.Attempt
-	out.QueueMS = max(0, started.Sub(item.ReadyAt).Milliseconds())
-	if item.WasWaiting {
-		out.RetryWaitMS = out.QueueMS
-		out.QueueMS = 0
-	}
+	out := Outcome{Kind: "failed", Attempt: item.Attempt + 1, QueueMS: max(0, started.Sub(item.ReadyAt).Milliseconds())}
 	if !started.Before(item.Deadline) {
 		out.Error = &ItemError{Code: "job_deadline_exceeded", Message: "The job deadline expired."}
-		return out, nil
+		_, settleErr := a.Store.SettleItem(ctx, in.Ref, in.ClaimID, out)
+		return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
 	}
 	providerTimeout := generationBudget(item.Item.Generation)
 	if providerTimeout <= 0 {
 		out.Error = &ItemError{Code: "invalid_generation_budget", Message: "The stored generation budget is invalid."}
-		return out, nil
+		_, settleErr := a.Store.SettleItem(ctx, in.Ref, in.ClaimID, out)
+		return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
 	}
 	callCtx, cancel := generationContext(ctx, item.Item.Generation, item.Deadline)
 	defer cancel()
 	out.GenerationBudgetMS = providerTimeout.Milliseconds()
 	deadline, _ := callCtx.Deadline()
 	out.GenerationDeadline = &deadline
+
+	var markErr error
+	dispatched := false
+	callCtx = stateful.WithBeforeDispatch(callCtx, func(hookCtx context.Context) error {
+		updated, e := a.Store.MarkDispatched(hookCtx, in.Ref, in.ClaimID)
+		if e != nil {
+			markErr = e
+			return e
+		}
+		if updated.State == "succeeded" || updated.State == "failed" {
+			item = updated
+			markErr = ErrConflict
+			return ErrConflict
+		}
+		item = updated
+		out.Attempt = updated.Attempt
+		dispatched = true
+		return nil
+	})
+
 	progress := make(chan hardenllm.ProgressEvent, 8)
-	request := item.Item.Generation.Request()
-	request.Origin = hardenllm.Origin{Client: "harden-llm-batch", JobID: r.JobID}
-	request.Progress = progress
+	req := item.Item.Generation.Request()
+	req.Origin = hardenllm.Origin{Client: "harden-llm-batch", JobID: in.Ref.JobID}
+	req.Progress = progress
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -151,113 +146,152 @@ func (a *Activities) Generate(ctx context.Context, r Ref) (out Outcome, returnEr
 				return
 			case p := <-progress:
 				if p.ReceivedBytes > bytes {
-					bytes = p.ReceivedBytes
-					changed = true
+					bytes, changed = p.ReceivedBytes, true
 				}
 			case <-ticker.C:
-				activity.RecordHeartbeat(ctx, map[string]any{"jobId": r.JobID, "item": r.Index, "receivedBytes": bytes})
-				_ = a.Store.Heartbeat(ctx, r, changed)
+				safeHeartbeat(ctx, map[string]any{"jobId": in.Ref.JobID, "item": in.Ref.Index, "receivedBytes": bytes})
+				_ = a.Store.Heartbeat(ctx, in.Ref, changed)
 				changed = false
 			}
 		}
 	}()
+
 	providerStarted := time.Now()
 	at := providerStarted.UTC()
 	out.StartedAt = &at
-	if a.Logger != nil {
-		a.Logger.InfoContext(ctx, "batch provider attempt started", "job_id", r.JobID, "item", r.Index, "attempt", out.Attempt, "started_at", at)
-	}
-	result, err := a.Execute(callCtx, r.Scope, request)
+	result, callErr := a.Execute(callCtx, in.Ref.Scope, req)
 	finished := time.Now().UTC()
-	out.FinishedAt = &finished
-	out.DurationMS = time.Since(providerStarted).Milliseconds()
+	out.FinishedAt, out.DurationMS = &finished, time.Since(providerStarted).Milliseconds()
+
+	if markErr != nil {
+		if item.State == "succeeded" || item.State == "failed" {
+			return ExecuteItemResult{Outcome: item.Outcome, Settled: true}, nil
+		}
+		return ExecuteItemResult{}, markErr
+	}
+	if !dispatched && callErr != nil {
+		return ExecuteItemResult{}, callErr
+	}
 	for _, attempt := range result.Attempts {
 		if attempt.Stream != nil {
-			out.FirstOutputMS = attempt.Stream.FirstOutputMs
-			out.HeadersMS = attempt.Stream.HeadersMs
-			out.ProviderRequestID = attempt.Stream.CorrelationID
+			out.FirstOutputMS, out.HeadersMS, out.ProviderRequestID = attempt.Stream.FirstOutputMs, attempt.Stream.HeadersMs, attempt.Stream.CorrelationID
 		}
 	}
-	u := result.Accounting.Provider.Usage
-	if u.Status == "complete" {
-		out.InputTokens = &u.PromptTokens
-		out.OutputTokens = &u.CompletionTokens
-		out.ReasoningTokens = &u.ReasoningTokens
-		out.CachedInputTokens = &u.CacheReadTokens
-	}
-	if err != nil {
-		out.Kind, out.Error, out.RetryAfterMS = classifyGenerationError(err, result)
-		base, _, _ := classifyAttemptError(err)
-		if base == "rejected" {
-			out.Admission = "throttled"
-		} else if base == "policy" {
-			out.Admission = "restricted"
-		}
-		return out, nil
+	if u := result.Accounting.Provider.Usage; u.Status == "complete" {
+		out.InputTokens, out.OutputTokens, out.ReasoningTokens, out.CachedInputTokens = &u.PromptTokens, &u.CompletionTokens, &u.ReasoningTokens, &u.CacheReadTokens
 	}
 
-	raw, err := a.Encode(item.Item.Generation, result, time.Now().UTC())
+	settleCtx, stopSettle := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer stopSettle()
+	if callErr != nil {
+		out = applyDispatchError(out, result, callErr)
+		_, settleErr := a.Store.SettleItem(settleCtx, in.Ref, in.ClaimID, out)
+		return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
+	}
+	raw, err := a.Encode(item.Item.Generation, result, finished)
 	if err != nil || !json.Valid(raw) {
 		out.Error = &ItemError{Code: "result_encoding_failed", Message: "The result could not be encoded."}
-		return out, nil
+		_, settleErr := a.Store.SettleItem(settleCtx, in.Ref, in.ClaimID, out)
+		return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
 	}
-	id := fmt.Sprintf("batch-%04d-%04d.json", r.Index, item.Attempt)
-	storeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer stop()
-	if err = a.Artifacts.PutBatchResult(storeCtx, r.Scope, r.JobID, id, raw); err != nil {
+	artID := fmt.Sprintf("item-%04d-%s.json", in.Ref.Index, in.ClaimID)
+	if err = a.Artifacts.PutBatchResult(settleCtx, in.Ref.Scope, in.Ref.JobID, artID, raw); err != nil {
 		out.Error = &ItemError{Code: "result_storage_failed", Message: "The generated result could not be stored."}
-		return out, nil
+		_, settleErr := a.Store.SettleItem(settleCtx, in.Ref, in.ClaimID, out)
+		return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
 	}
-	out.Kind = "completed"
-	out.ArtifactID = id
-	return out, nil
+	out.Kind, out.ArtifactID = "completed", artID
+	_, settleErr := a.Store.SettleItem(settleCtx, in.Ref, in.ClaimID, out)
+	return ExecuteItemResult{Outcome: out, Settled: settleErr == nil}, nil
 }
-func classifyAttemptError(err error) (kind string, problem *ItemError, delay int64) {
-	kind = "failed"
-	code := "upstream_error"
-	status := 0
+
+// SettleItem reconciles crashed ExecuteItem activities or failed DB settles
+// idempotently without ever replaying an already-dispatched upstream call.
+func (a *Activities) SettleItem(ctx context.Context, in ReconcileItemInput) (ReconcileItemResult, error) {
+	item, err := a.Store.Load(ctx, in.Ref)
+	if err != nil {
+		return ReconcileItemResult{}, err
+	}
+	if item.State == "succeeded" || item.State == "failed" {
+		return ReconcileItemResult{Outcome: item.Outcome}, nil
+	}
+	if in.Terminal != nil {
+		settled, err := a.Store.SettleItem(ctx, in.Ref, in.ClaimID, *in.Terminal)
+		return ReconcileItemResult{Outcome: settled.Outcome}, err
+	}
+	if item.DispatchedAt == nil {
+		return ReconcileItemResult{NeverDispatched: true}, nil
+	}
+	claim := item.ClaimID
+	if claim == "" {
+		claim = in.ClaimID
+	}
+	artID := fmt.Sprintf("item-%04d-%s.json", in.Ref.Index, claim)
+	reader, openErr := a.Artifacts.OpenBatchResult(ctx, in.Ref.Scope, in.Ref.JobID, artID)
+	if openErr == nil {
+		raw, readErr := io.ReadAll(io.LimitReader(reader, (16<<20)+1))
+		_ = reader.Close()
+		if readErr != nil {
+			return ReconcileItemResult{}, readErr
+		}
+		if len(raw) > 0 && len(raw) <= 16<<20 && json.Valid(raw) {
+			settled, err := a.Store.SettleItem(ctx, in.Ref, claim, Outcome{Kind: "completed", ArtifactID: artID, Attempt: item.Attempt})
+			return ReconcileItemResult{Outcome: settled.Outcome}, err
+		}
+	} else if !isArtifactNotFound(openErr) {
+		return ReconcileItemResult{}, openErr
+	}
+	settled, err := a.Store.SettleItem(ctx, in.Ref, claim, Outcome{
+		Kind: "unconfirmed", Attempt: item.Attempt,
+		Error: &ItemError{Code: "execution_unconfirmed", Message: "The worker stopped after dispatch without a confirmed result."},
+	})
+	return ReconcileItemResult{Outcome: settled.Outcome}, err
+}
+
+func isArtifactNotFound(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return true
+	}
+	var op *stateful.OperationError
+	return errors.As(err, &op) && op.Code == "artifact_not_found"
+}
+
+func applyDispatchError(out Outcome, result hardenllm.Result, err error) Outcome {
+	pr := hardenllm.ProviderResult{ProviderDispatched: true, AssistantText: result.AssistantText}
+	pr.Stream.OutputBytes, pr.Stream.OutputCodePoints = result.Diagnostics.OutputBytes, result.Diagnostics.OutputCodePoints
+	for _, att := range result.Attempts {
+		if att.Stream != nil {
+			pr.Stream.EventCount += att.Stream.EventCount
+			pr.Stream.OutputBytes = max(pr.Stream.OutputBytes, att.Stream.OutputBytes)
+			pr.Stream.OutputCodePoints = max(pr.Stream.OutputCodePoints, att.Stream.OutputCodePoints)
+		}
+	}
+	adm, classified := stateful.ClassifyDispatch(pr, err)
+	out.Kind = adm.Kind
+	if adm.RetryAfter > 0 {
+		out.RetryAfterMS = adm.RetryAfter.Milliseconds()
+		if adm.RetryAfter%time.Millisecond != 0 {
+			out.RetryAfterMS++
+		}
+	}
+	code, status := "upstream_error", 0
 	var p *hardenllm.ProviderError
-	if errors.As(err, &p) {
+	if errors.As(classified, &p) {
 		status = p.Status
 		if safeErrorCode.MatchString(p.Code) {
 			code = p.Code
 		}
-		if p.RetryAfter > 0 {
-			delay = p.RetryAfter.Milliseconds()
-			if p.RetryAfter%time.Millisecond != 0 {
-				delay++
-			}
-		}
-		switch {
-		case status == 401 || status == 403 || code == "account_deactivated" || code == "policy_violation" || code == "insufficient_quota" || code == "billing_hard_limit_reached" || code == "billing_not_active":
-			kind = "policy"
-		case code == "auth_unavailable" && p.RetryAfter <= 0:
-			kind = "policy"
-		case status == 429 || code == "rate_limit_exceeded" || code == "model_cooldown" || code == "auth_unavailable":
-			kind = "rejected"
-		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if stateful.IsInferenceUnconfirmed(classified) {
+		code = "execution_unconfirmed"
+	} else if errors.Is(classified, context.DeadlineExceeded) {
 		code = "provider_timeout"
 	}
-	problem = &ItemError{Code: code, HTTPStatus: status, Message: "The provider request did not produce a validated result."}
-	return kind, problem, delay
-}
-
-func NewWorker(c client.Client, queue string, a *Activities) (worker.Worker, error) {
-	return newWorkers(c, queue, a, worker.New)
-}
-
-func classifyGenerationError(err error, result hardenllm.Result) (string, *ItemError, int64) {
-	kind, problem, delay := classifyAttemptError(err)
-	partial := result.AssistantText != "" || result.Diagnostics.OutputBytes > 0 || result.Diagnostics.OutputCodePoints > 0
-	for _, attempt := range result.Attempts {
-		if attempt.Stream != nil && (attempt.Stream.OutputBytes > 0 || attempt.Stream.OutputCodePoints > 0) {
-			partial = true
-		}
+	if out.Kind == "rejected" {
+		out.Admission = "throttled"
+	} else if out.Kind == "policy" {
+		out.Admission = "restricted"
 	}
-	if kind == "rejected" && partial {
-		kind = "unconfirmed"
-	}
-	return kind, problem, delay
+	out.Error = &ItemError{Code: code, HTTPStatus: status, Message: "The provider request did not produce a validated result."}
+	return out
 }

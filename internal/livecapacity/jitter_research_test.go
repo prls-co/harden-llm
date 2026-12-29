@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
 func TestRecoveryJitterTradeoffUnderSharedAndIndependentAdmission(t *testing.T) {
@@ -19,7 +19,7 @@ func TestRecoveryJitterTradeoffUnderSharedAndIndependentAdmission(t *testing.T) 
 				for seed := 1; seed <= 8; seed++ {
 					t.Run(fmt.Sprintf("%s/shared=%t/jitter=%t/seed=%d", model, shared, jitter, seed), func(t *testing.T) {
 						at := time.Unix(1000, 0)
-						p := batch.DefaultPolicy()
+						p := admission.DefaultPolicy()
 						actors, items := StrategyWorkload(p, 1000, true, shared)
 						e, err := NewStrategyEngine(at, actors, items, 10000000)
 						if err != nil {

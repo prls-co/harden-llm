@@ -28,13 +28,13 @@ func fixtureJobStatus(done bool) map[string]any {
 	return map[string]any{"job_id": jobFixtureID, "status": state, "counts": c, "created_at": "2026-10-16T00:00:00Z", "deadline": "2026-10-16T02:00:00Z", "observed_at": "2026-10-16T00:01:00Z", "last_worker_heartbeat_at": "2026-10-16T00:01:00Z", "last_progress_at": "2026-10-16T00:00:05Z", "next_attempt_at": nil, "status_url": "/v1/jobs/" + jobFixtureID, "result_url": "/v1/jobs/" + jobFixtureID + "/result"}
 }
 
-func TestJobStatusPreservesV2DeadlinesAndAcceptsLegacyStatus(t *testing.T) {
+func TestJobStatusRejectsRetiredV2DeadlineFields(t *testing.T) {
 	t.Parallel()
-	for _, v2 := range []bool{false, true} {
-		t.Run(map[bool]string{false: "legacy", true: "v2"}[v2], func(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		t.Run(map[bool]string{false: "clean", true: "retired_v2_fields"}[retired], func(t *testing.T) {
 			t.Parallel()
 			wire := fixtureJobStatus(true)
-			if v2 {
+			if retired {
 				wire["execution_deadline"] = "2026-10-16T02:00:00Z"
 				wire["finalization_deadline"] = "2026-10-16T02:00:30Z"
 			}
@@ -52,19 +52,15 @@ func TestJobStatusPreservesV2DeadlinesAndAcceptsLegacyStatus(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			var progress JobStatus
-			status, err := c.WaitJob(ctx, jobFixtureID, func(v JobStatus) { progress = v })
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, got := range []JobStatus{status, progress} {
-				if !v2 {
-					if got.ExecutionDeadline != nil || got.FinalizationDeadline != nil {
-						t.Fatal("legacy status invented V2 deadlines")
-					}
-				} else if got.ExecutionDeadline == nil || got.FinalizationDeadline == nil || !got.ExecutionDeadline.Equal(got.Deadline) || !got.FinalizationDeadline.Equal(got.Deadline.Add(30*time.Second)) {
-					t.Fatal("client discarded or changed authoritative V2 deadlines")
+			status, err := c.WaitJob(ctx, jobFixtureID, nil)
+			if retired {
+				if err == nil {
+					t.Fatalf("expected retired V2 deadline fields to be rejected, got %+v", status)
 				}
+				return
+			}
+			if err != nil || status.JobID != jobFixtureID {
+				t.Fatalf("clean status decode failed: status=%+v err=%v", status, err)
 			}
 		})
 	}

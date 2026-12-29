@@ -21,12 +21,6 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) error {
-	if len(args) == 1 && args[0] == "batch-upgrade" {
-		return runBatchUpgrade(ctx, stdout, getenv)
-	}
-	if len(args) == 1 && args[0] == "batch-policy" {
-		return runBatchPolicy(ctx, stdout, getenv)
-	}
 	if len(args) > 0 && args[0] == "wait-job" {
 		return runJobWait(ctx, args[1:], stdout, stderr, getenv)
 	}
@@ -35,9 +29,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	}
 	if len(args) == 1 && args[0] == "schema" {
 		return runSchemaCommand(ctx, getenv, applyGatewaySchema)
-	}
-	if len(args) == 1 && args[0] == "worker" {
-		return runGatewayRuntime(ctx, stdout, stderr, getenv, true)
 	}
 	if args[0] == "healthcheck" {
 		return runHealthcheck(ctx, args[1:], stdout)

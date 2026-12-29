@@ -21,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/prls-co/harden-llm/internal/livecapacity"
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
 func main() {
@@ -58,7 +58,7 @@ func run() error {
 	if *mixed {
 		*longEvery = 10
 	}
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	if *mode == "continuous" {
 		p.WindowRequests = 0
 	} else if *mode != "windowed" {

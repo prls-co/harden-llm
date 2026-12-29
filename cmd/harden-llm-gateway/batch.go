@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -16,9 +14,8 @@ import (
 	"github.com/prls-co/harden-llm/internal/gateway"
 	"github.com/prls-co/harden-llm/internal/gateway/httpapi"
 	"github.com/prls-co/harden-llm/stateful"
+	"github.com/prls-co/harden-llm/stateful/admission"
 	"github.com/prls-co/harden-llm/stateful/batch"
-	"go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 )
@@ -26,8 +23,14 @@ import (
 type batchSettings struct {
 	enabled                                         bool
 	address, namespace, taskQueue, poolID, upstream string
-	policy                                          batch.Policy
+	policy                                          admission.Policy
 	jobTimeout                                      time.Duration
+}
+
+type embeddedBatchRuntime struct {
+	service *batch.Service
+	stop    func()
+	close   func()
 }
 
 func loadBatchSettings(getenv func(string) string, connections []hardenllm.Connection) (s batchSettings, err error) {
@@ -45,7 +48,7 @@ func loadBatchSettings(getenv func(string) string, connections []hardenllm.Conne
 	s.poolID = strings.TrimSpace(getenv("HARDEN_LLM_BATCH_POOL_ID"))
 	s.upstream = strings.TrimSpace(getenv("HARDEN_LLM_BATCH_UPSTREAM"))
 	if s.taskQueue == "" {
-		s.taskQueue = "harden-llm-batch-v1"
+		s.taskQueue = batch.DefaultTaskQueue
 	}
 	host, port, e := net.SplitHostPort(s.address)
 	number, _ := strconv.Atoi(port)
@@ -64,7 +67,7 @@ func loadBatchSettings(getenv func(string) string, connections []hardenllm.Conne
 	if !found {
 		return s, errors.New("configuration: HARDEN_LLM_BATCH_UPSTREAM must select one configured CPA Responses connection")
 	}
-	s.policy = batch.DefaultPolicy()
+	s.policy = admission.DefaultPolicy()
 	for _, field := range []struct {
 		name string
 		dest *int
@@ -104,126 +107,71 @@ func loadBatchSettings(getenv func(string) string, connections []hardenllm.Conne
 	}
 	return s, nil
 }
-func configureBatch(ctx context.Context, c serverConfig, pool *pgxpool.Pool, artifacts *stateful.ArtifactStore, telemetry *gateway.TelemetryRuntime) (*batch.Service, *batch.Activities, client.Client, error) {
-	if !c.batch.enabled {
-		return nil, nil, nil, nil
+
+func newBatchActivities(store batch.Store, artifacts batch.Artifacts, service *stateful.Service, telemetry *gateway.TelemetryRuntime) *batch.Activities {
+	return &batch.Activities{
+		Store:     store,
+		Artifacts: artifacts,
+		Logger:    telemetry.Logger(),
+		Encode:    httpapi.EncodeBatchResponse,
+		Execute: func(ctx context.Context, scope string, r hardenllm.Request) (hardenllm.Result, error) {
+			client, err := service.ClientForKey(scope)
+			if err != nil {
+				return hardenllm.Result{}, err
+			}
+			return client.Call(ctx, r)
+		},
 	}
-	logger := telemetry.Logger()
+}
+
+func startBatchRuntime(ctx context.Context, c serverConfig, pool *pgxpool.Pool, artifacts *stateful.ArtifactStore, service *stateful.Service, telemetry *gateway.TelemetryRuntime) (*embeddedBatchRuntime, error) {
+	if !c.batch.enabled {
+		return nil, nil
+	}
 	if pool == nil || artifacts == nil {
-		return nil, nil, nil, errors.New("batch: PostgreSQL and Garage must be configured")
+		return nil, errors.New("batch: PostgreSQL and Garage must be configured")
 	}
 	var schemaVersion int
-	if err := pool.QueryRow(ctx, "SELECT version FROM hllm_batch_schema_version WHERE singleton").Scan(&schemaVersion); err != nil || schemaVersion != 1 {
-		return nil, nil, nil, errors.New("batch: run the explicit schema command before serving jobs")
+	if err := pool.QueryRow(ctx, "SELECT version FROM hllm_batch_schema_version WHERE singleton").Scan(&schemaVersion); err != nil || schemaVersion != 2 {
+		return nil, errors.New("batch: run the explicit schema command before serving jobs")
 	}
 	temporalClient, err := client.DialContext(ctx, client.Options{HostPort: c.batch.address, Namespace: c.batch.namespace})
 	if err != nil {
-		return nil, nil, nil, errors.New("batch: cannot connect to self-hosted Temporal")
+		return nil, errors.New("batch: cannot connect to self-hosted Temporal")
 	}
 	if _, err = temporalClient.WorkflowService().DescribeNamespace(ctx, &workflowservice.DescribeNamespaceRequest{Namespace: c.batch.namespace}); err != nil {
 		temporalClient.Close()
-		return nil, nil, nil, errors.New("batch: the configured Temporal namespace is unavailable")
-	}
-	var connection hardenllm.Connection
-	for _, v := range c.connections {
-		if v.ID == c.batch.upstream {
-			connection = v
-		}
-	}
-	core, err := stateful.NewClient(stateful.ClientOptions{Connections: []hardenllm.Connection{connection}, DefaultConnection: connection.ID, Logger: logger, TracerProvider: telemetry.TracerProvider(), MeterProvider: telemetry.MeterProvider(), EndpointPolicy: hardenllm.EndpointPolicy{AllowedHosts: c.allowedHosts, PrivateAllowedHosts: c.privateAllowedHosts, PrivateAllowlist: c.privateAllowlist, MaxConnsPerHost: c.batch.policy.Concurrency, ResponseHeaderTimeout: batch.MaximumGenerationBudget}})
-	if err != nil {
-		temporalClient.Close()
-		return nil, nil, nil, err
+		return nil, errors.New("batch: the configured Temporal namespace is unavailable")
 	}
 	store := &batch.PostgresStore{Pool: pool}
-	svc := &batch.Service{Store: store, Starter: batch.TemporalStarter{Client: temporalClient, TaskQueue: c.batch.taskQueue}, Artifacts: artifacts, Upstream: c.batch.upstream, JobTimeout: c.batch.jobTimeout}
-	activities := &batch.Activities{Store: store, Artifacts: artifacts, Temporal: temporalClient, TaskQueue: c.batch.taskQueue, PoolID: c.batch.poolID, Policy: c.batch.policy, Logger: logger, Encode: httpapi.EncodeBatchResponse, Execute: func(ctx context.Context, _ string, r hardenllm.Request) (hardenllm.Result, error) {
-		return core.Call(ctx, r)
-	}}
-	return svc, activities, temporalClient, nil
+	svc := &batch.Service{
+		Store:      store,
+		Starter:    batch.TemporalStarter{Client: temporalClient, TaskQueue: c.batch.taskQueue},
+		Artifacts:  artifacts,
+		Upstream:   c.batch.upstream,
+		JobTimeout: c.batch.jobTimeout,
+	}
+	activities := newBatchActivities(store, artifacts, service, telemetry)
+	worker, err := batch.NewWorker(temporalClient, c.batch.taskQueue, activities)
+	if err != nil {
+		temporalClient.Close()
+		return nil, err
+	}
+	if err = worker.Start(); err != nil {
+		temporalClient.Close()
+		return nil, err
+	}
+	telemetry.Logger().InfoContext(ctx, "embedded batch worker started", "namespace", c.batch.namespace, "task_queue", c.batch.taskQueue, "pool_id", c.batch.poolID)
+	return &embeddedBatchRuntime{
+		service: svc,
+		stop:    worker.Stop,
+		close:   temporalClient.Close,
+	}, nil
 }
+
 func applyGatewaySchema(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := stateful.ApplySchema(ctx, pool); err != nil {
 		return err
 	}
 	return batch.ApplySchema(ctx, pool)
-}
-func runBatchPolicy(ctx context.Context, stdout io.Writer, getenv func(string) string) error {
-	c, err := loadServerConfig(getenv)
-	if err != nil {
-		return err
-	}
-	if !c.batch.enabled {
-		return errors.New("batch policy requires HARDEN_LLM_BATCH_ENABLED=true")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	temporalClient, err := client.DialContext(ctx, client.Options{HostPort: c.batch.address, Namespace: c.batch.namespace})
-	if err != nil {
-		return errors.New("batch: cannot connect to self-hosted Temporal")
-	}
-	defer temporalClient.Close()
-	if err = temporalClient.SignalWorkflow(ctx, "hllm-cpa-pool-v1/"+c.batch.poolID, "", "policy", c.batch.policy); err != nil {
-		return errors.New("batch: policy signal was not acknowledged; inspect the configured dispatcher")
-	}
-	return json.NewEncoder(stdout).Encode(map[string]any{"status": "policy_signal_acknowledged", "pool_id": c.batch.poolID, "policy": c.batch.policy})
-}
-
-// runBatchUpgrade changes only HLLM scheduling metadata/workflow ownership.
-// It performs no provider probe, inference, DDL or accepted-manifest rewrite.
-func runBatchUpgrade(ctx context.Context, stdout io.Writer, getenv func(string) string) error {
-	config, err := loadServerConfig(getenv)
-	if err != nil {
-		return err
-	}
-	if !config.batch.enabled {
-		return errors.New("batch upgrade requires HARDEN_LLM_BATCH_ENABLED=true")
-	}
-	bounded, stop := context.WithTimeout(ctx, 20*time.Minute)
-	defer stop()
-	pool, err := openReferencePool(bounded, config.reference)
-	if err != nil || pool == nil {
-		return errors.New("batch: PostgreSQL must be configured before upgrade")
-	}
-	defer pool.Close()
-	store := &batch.PostgresStore{Pool: pool}
-	control, err := client.DialContext(bounded, client.Options{HostPort: config.batch.address, Namespace: config.batch.namespace})
-	if err != nil {
-		return errors.New("batch: cannot connect to self-hosted Temporal")
-	}
-	defer control.Close()
-	id := "hllm-cpa-pool-v1/" + config.batch.poolID
-	_, err = control.DescribeWorkflowExecution(bounded, id, "")
-	var missing *serviceerror.NotFound
-	if errors.As(err, &missing) {
-		err := store.CheckEmptyPoolBootstrap(bounded)
-		if err != nil {
-			return errors.New("batch: refusing to reset existing batch or pool state; inspect the selected namespace and database")
-		}
-		_, err = control.SignalWithStartWorkflow(bounded, id, "enqueue", batch.JobRef{}, client.StartWorkflowOptions{TaskQueue: config.batch.taskQueue, WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE}, batch.DispatcherWorkflowName, batch.DispatcherState{Controller: batch.NewController(config.batch.policy)})
-		var exists *serviceerror.WorkflowExecutionAlreadyStarted
-		if err != nil && !errors.As(err, &exists) {
-			return errors.New("batch: initial pool start is unconfirmed; inspect the same workflow identity before retrying")
-		}
-	} else if err != nil {
-		return errors.New("batch: cannot inspect pool workflow")
-	}
-	if stdout == nil {
-		stdout = io.Discard
-	}
-	encoder := json.NewEncoder(stdout)
-	state, err := batch.WaitPoolUpgrade(bounded, control, config.batch.poolID, func(progress batch.UpgradeProgress) {
-		_ = encoder.Encode(map[string]any{"status": "waiting_for_v1_drain", "pool_id": progress.PoolID, "active": progress.Active, "unresolved": progress.Unresolved, "quiescing": progress.Quiescing})
-	})
-	if errors.Is(err, batch.ErrLegacyExecutionUnresolved) {
-		return errors.New("batch: legacy execution has no positive local-stop evidence; pool remains quiesced")
-	}
-	if err != nil {
-		return errors.New("batch: upgrade wait ended without confirmation; accepted work remains owned by the same workflow")
-	}
-	marker, err := store.PoolGeneration(bounded, config.batch.poolID)
-	if err != nil || marker.Generation != state.Generation || marker.Mode != "active" {
-		return errors.New("batch: workflow/database generation readback does not confirm ownership")
-	}
-	return encoder.Encode(map[string]any{"status": "v2_ready", "pool_id": state.PoolID, "generation": state.Generation, "outstanding": len(state.Outstanding)})
 }

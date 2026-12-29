@@ -801,8 +801,8 @@ components:
             timeout_ms:
               type: integer
               minimum: 0
-              maximum: 900000
-              description: Zero or omission selects 300 seconds for new jobs; accepted snapshots retain their budget. Queue waits are separate.
+              maximum: 300000
+              description: Zero or omission selects 300 seconds. Queue waits are separate.
             recovery:
               allOf:
               - $ref: '#/components/schemas/RecoveryPolicy'
@@ -903,14 +903,6 @@ components:
         deadline:
           type: string
           format: date-time
-        execution_deadline:
-          type: string
-          format: date-time
-          description: V2 execution deadline; identical to deadline, not extended by finalization.
-        finalization_deadline:
-          type: string
-          format: date-time
-          description: V2 bounded metadata allowance after execution ends; never authorizes another inference.
         observed_at:
           type: string
           format: date-time
@@ -965,7 +957,7 @@ components:
       - cpaInternalAttempts
       properties:
         admission: {type: string, enum: [throttled, restricted]}
-        generationBudgetMs: {type: integer, minimum: 1, maximum: 900000}
+        generationBudgetMs: {type: integer, minimum: 1, maximum: 300000}
         generationDeadlineAt: {type: string, format: date-time}
         retryWaitMs: {type: integer, minimum: 0}
         startedAt: {type: string, format: date-time}

@@ -1,3 +1,4 @@
+// Package batch owns durable, key-scoped batch execution around stateful.Service.
 package batch
 
 import (
@@ -5,24 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"time"
 
 	hardenllm "github.com/prls-co/harden-llm"
 )
 
-const MaximumItems = 1000
-const BatchWorkflowName = "HLLMBatchV1"
-const DispatcherWorkflowName = "HLLMCPADispatcherV1"
-const enqueueSignal = "enqueue"
-const completedSignal = "completed"
-const stateQuery = "state"
+const (
+	MaximumItems       = 1000
+	BatchWorkflowName  = "HLLMBatchJobV3"
+	DefaultTaskQueue   = "harden-llm-batch-v3"
+	MaxRefusalAttempts = 16
+	MaxActiveItems     = 128
+	MaxHistoryEvents   = 4000
+)
 
-var ErrNotFound = errors.New("batch: not found")
-var ErrConflict = errors.New("batch: idempotency key reused with different input")
-var ErrUnavailable = errors.New("batch: durable job service unavailable")
+var (
+	ErrNotFound    = errors.New("batch: not found")
+	ErrConflict    = errors.New("batch: idempotency key reused with different input")
+	ErrUnavailable = errors.New("batch: durable job service unavailable")
+)
 
-// Generation is a credential-free immutable request snapshot, never a profile.
+// Generation is a credential-free immutable request snapshot.
 type Generation struct {
 	ConnectionID      string                    `json:"upstream"`
 	ModelID           string                    `json:"model"`
@@ -35,19 +39,20 @@ type Generation struct {
 	ProviderOptions   map[string]any            `json:"providerOptions,omitempty"`
 	ParallelToolCalls bool                      `json:"parallel_tool_calls"`
 	TimeoutMS         int64                     `json:"timeout_ms"`
-	TimeoutDefaulted  bool                      `json:"timeout_defaulted,omitempty"`
 }
 
 func SingleAttemptPolicy() hardenllm.RecoveryPolicy {
 	p := hardenllm.DefaultRecoveryPolicy()
-	p.MaxAttempts = 1
-	p.RetryOn = []hardenllm.RecoveryCategory{}
-	p.JSONRepair = nil
-	p.Rerun = nil
+	p.MaxAttempts, p.RetryOn, p.JSONRepair, p.Rerun = 1, []hardenllm.RecoveryCategory{}, nil, nil
 	return p
 }
+
 func (g Generation) Request() hardenllm.Request {
-	return hardenllm.Request{ConnectionID: g.ConnectionID, ModelID: g.ModelID, Messages: g.Messages, CallType: g.CallType, Schema: g.Schema, Tools: g.Tools, ToolChoice: g.ToolChoice, ReasoningEffort: g.ReasoningEffort, ProviderOptions: g.ProviderOptions, CacheMode: hardenllm.CacheModeOff, RecoveryPolicy: SingleAttemptPolicy()}
+	return hardenllm.Request{
+		ConnectionID: g.ConnectionID, ModelID: g.ModelID, Messages: g.Messages, CallType: g.CallType,
+		Schema: g.Schema, Tools: g.Tools, ToolChoice: g.ToolChoice, ReasoningEffort: g.ReasoningEffort,
+		ProviderOptions: g.ProviderOptions, CacheMode: hardenllm.CacheModeOff, RecoveryPolicy: SingleAttemptPolicy(),
+	}
 }
 
 type Item struct {
@@ -79,20 +84,18 @@ type Counts struct {
 func (c Counts) Done() bool { return c.Total > 0 && c.Succeeded+c.Failed == c.Total }
 
 type Status struct {
-	JobID                string     `json:"job_id"`
-	Status               string     `json:"status"`
-	Counts               Counts     `json:"counts"`
-	CreatedAt            time.Time  `json:"created_at"`
-	Deadline             time.Time  `json:"deadline"`
-	ExecutionDeadline    *time.Time `json:"execution_deadline,omitempty"`
-	FinalizationDeadline *time.Time `json:"finalization_deadline,omitempty"`
-	ObservedAt           time.Time  `json:"observed_at"`
-	LastWorkerHeartbeat  *time.Time `json:"last_worker_heartbeat_at"`
-	LastProgressAt       *time.Time `json:"last_progress_at"`
-	WaitingReason        string     `json:"waiting_reason,omitempty"`
-	NextAttemptAt        *time.Time `json:"next_attempt_at"`
-	StatusURL            string     `json:"status_url"`
-	ResultURL            string     `json:"result_url"`
+	JobID               string     `json:"job_id"`
+	Status              string     `json:"status"`
+	Counts              Counts     `json:"counts"`
+	CreatedAt           time.Time  `json:"created_at"`
+	Deadline            time.Time  `json:"deadline"`
+	ObservedAt          time.Time  `json:"observed_at"`
+	LastWorkerHeartbeat *time.Time `json:"last_worker_heartbeat_at"`
+	LastProgressAt      *time.Time `json:"last_progress_at"`
+	WaitingReason       string     `json:"waiting_reason,omitempty"`
+	NextAttemptAt       *time.Time `json:"next_attempt_at"`
+	StatusURL           string     `json:"status_url"`
+	ResultURL           string     `json:"result_url"`
 }
 type ItemError struct {
 	Code       string `json:"code"`
@@ -129,25 +132,34 @@ type Result struct {
 	Diagnostics Outcome         `json:"diagnostics"`
 }
 type StoredItem struct {
-	Item       Item
-	State      string
-	Attempt    int
-	CreatedAt  time.Time
-	ReadyAt    time.Time
-	WasWaiting bool
-	Deadline   time.Time
-	Outcome    Outcome
+	Item         Item
+	State        string
+	Attempt      int
+	ClaimID      string
+	DispatchedAt *time.Time
+	ArtifactID   string
+	CreatedAt    time.Time
+	ReadyAt      time.Time
+	Deadline     time.Time
+	Outcome      Outcome
+}
+type PendingItem struct {
+	Index        int
+	State        string
+	Attempt      int
+	ClaimID      string
+	DispatchedAt *time.Time
 }
 
 type Store interface {
 	Create(context.Context, string, string, []Item, time.Duration) (JobRef, error)
 	Status(context.Context, string, string) (Status, error)
 	Load(context.Context, Ref) (StoredItem, error)
-	Begin(context.Context, Ref) (StoredItem, error)
-	Record(context.Context, Ref, Outcome) (Counts, error)
+	ListPending(context.Context, JobRef) ([]PendingItem, error)
+	MarkDispatched(context.Context, Ref, string) (StoredItem, error)
+	SettleItem(context.Context, Ref, string, Outcome) (StoredItem, error)
 	Heartbeat(context.Context, Ref, bool) error
-	Cooldown(context.Context, []JobRef, string, *time.Time) error
-	Expire(context.Context, JobRef) error
+	ExpireJob(context.Context, JobRef) error
 }
 type Starter interface {
 	Start(context.Context, JobRef) error
@@ -181,12 +193,9 @@ func (s *Service) Submit(ctx context.Context, scope, key string, items []Item) (
 			return Status{}, errors.New("batch: invalid item")
 		}
 		seen[item.CustomID] = true
-		resolved, err := resolveNewGenerationBudget(item.Generation.TimeoutMS)
+		resolved, err := ResolveGenerationBudget(item.Generation.TimeoutMS)
 		if err != nil {
 			return Status{}, err
-		}
-		if item.Generation.TimeoutMS == 0 {
-			items[i].Generation.TimeoutDefaulted = true
 		}
 		items[i].Generation.TimeoutMS = resolved
 	}
@@ -203,6 +212,7 @@ func (s *Service) Submit(ctx context.Context, scope, key string, items []Item) (
 	}
 	return s.Status(ctx, scope, ref.JobID)
 }
+
 func (s *Service) Status(ctx context.Context, scope, id string) (Status, error) {
 	if s == nil || s.Store == nil || !validScope(scope) {
 		return Status{}, ErrUnavailable
@@ -216,6 +226,7 @@ func (s *Service) Status(ctx context.Context, scope, id string) (Status, error) 
 	v.ResultURL = v.StatusURL + "/result"
 	return v, nil
 }
+
 func (s *Service) UpstreamID() string {
 	if s == nil {
 		return ""
@@ -223,8 +234,7 @@ func (s *Service) UpstreamID() string {
 	return s.Upstream
 }
 
-// WriteResults streams one complete NDJSON record per item. Callers must verify
-// the record count against status; an artifact-read failure terminates delivery.
+// WriteResults streams one raw-JSON NDJSON record per item from item-%04d-%s.json.
 func (s *Service) WriteResults(ctx context.Context, scope, id string, w io.Writer) error {
 	status, err := s.Status(ctx, scope, id)
 	if err != nil {
@@ -244,7 +254,11 @@ func (s *Service) WriteResults(ctx context.Context, scope, id string, w io.Write
 			if s.Artifacts == nil {
 				return ErrUnavailable
 			}
-			reader, err := s.Artifacts.OpenBatchResult(ctx, scope, id, v.Outcome.ArtifactID)
+			artID := v.ArtifactID
+			if artID == "" {
+				artID = v.Outcome.ArtifactID
+			}
+			reader, err := s.Artifacts.OpenBatchResult(ctx, scope, id, artID)
 			if err != nil {
 				return err
 			}
@@ -259,12 +273,6 @@ func (s *Service) WriteResults(ctx context.Context, scope, id string, w io.Write
 			if len(raw) > 16<<20 || !json.Valid(raw) {
 				return errors.New("batch: invalid result artifact")
 			}
-			if strings.HasPrefix(v.Outcome.ArtifactID, "attempt-") {
-				raw, err = s.attemptResponse(ctx, raw, Ref{Scope: scope, JobID: id, Index: i}, v.Outcome)
-				if err != nil {
-					return err
-				}
-			}
 			r.Response = raw
 		}
 		if err = enc.Encode(r); err != nil {
@@ -273,6 +281,7 @@ func (s *Service) WriteResults(ctx context.Context, scope, id string, w io.Write
 	}
 	return nil
 }
+
 func validScope(v string) bool {
 	if len(v) != 64 {
 		return false

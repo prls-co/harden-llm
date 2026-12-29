@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -31,15 +32,9 @@ const (
 )
 
 func runGatewayServer(ctx context.Context, stdout, stderr io.Writer, getenv func(string) string) (returnErr error) {
-	return runGatewayRuntime(ctx, stdout, stderr, getenv, false)
-}
-func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv func(string) string, workerOnly bool) (returnErr error) {
 	config, err := loadServerConfig(getenv)
 	if err != nil {
 		return err
-	}
-	if workerOnly && !config.batch.enabled {
-		return errors.New("batch: worker requires HARDEN_LLM_BATCH_ENABLED=true")
 	}
 	if stdout == nil {
 		stdout = io.Discard
@@ -81,23 +76,18 @@ func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv fun
 		return safeStartupError(redactor, "configure reference presets", err)
 	}
 	artifacts, artifactDiagnostic := referenceArtifacts(config.reference)
-	jobs, activities, temporalClient, err := configureBatch(startupContext, config, pool, artifacts, telemetryRuntime)
-	if err != nil {
-		return safeStartupError(redactor, "configure durable batches", err)
-	}
-	if temporalClient != nil {
-		defer temporalClient.Close()
-	}
 	var gate *admission.Gate
 	var gateEndpoint string
+	endpointPolicy := hardenllm.EndpointPolicy{
+		AllowedHosts: config.allowedHosts, PrivateAllowedHosts: config.privateAllowedHosts,
+		PrivateAllowlist: config.privateAllowlist,
+	}
 	if config.batch.enabled {
+		endpointPolicy.MaxConnsPerHost = max(32, config.batch.policy.Concurrency)
+		endpointPolicy.ResponseHeaderTimeout = batch.MaximumGenerationBudget
 		for _, connection := range config.connections {
 			if connection.ID == config.batch.upstream {
-				bp := config.batch.policy
-				gate, err = admission.NewGate(admission.Policy{
-					Concurrency: bp.Concurrency, Burst: bp.Burst, StartRate: bp.StartRate, MaximumRate: bp.MaximumRate,
-					RefillEstimate: bp.RefillEstimate, WindowRequests: bp.WindowRequests, WindowDuration: bp.WindowDuration, RecoveryJitterMS: bp.RecoveryJitterMS,
-				}, admission.Options{PoolID: config.batch.poolID})
+				gate, err = admission.NewGate(config.batch.policy, admission.Options{PoolID: config.batch.poolID})
 				if err != nil {
 					return safeStartupError(redactor, "configure CPA admission gate", err)
 				}
@@ -107,36 +97,19 @@ func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv fun
 	}
 	service, err := stateful.NewService(stateful.Config{Gate: gate, GateEndpoint: gateEndpoint, Client: stateful.ClientOptions{
 		Connections: config.connections, DefaultConnection: config.defaultConnection,
-		EndpointPolicy: hardenllm.EndpointPolicy{
-			AllowedHosts: config.allowedHosts, PrivateAllowedHosts: config.privateAllowedHosts,
-			PrivateAllowlist: config.privateAllowlist,
-		},
-		WebSearch: stateful.WebSearchOptions{JinaAPIKey: config.jinaAPIKey},
-		Logger:    telemetryRuntime.Logger(), TracerProvider: telemetryRuntime.TracerProvider(), MeterProvider: telemetryRuntime.MeterProvider(),
+		EndpointPolicy: endpointPolicy,
+		WebSearch:      stateful.WebSearchOptions{JinaAPIKey: config.jinaAPIKey},
+		Logger:         telemetryRuntime.Logger(), TracerProvider: telemetryRuntime.TracerProvider(), MeterProvider: telemetryRuntime.MeterProvider(),
 	}, Pool: pool, Presets: presets, Vault: config.reference.vault, History: stateful.HistoryConfig{Enabled: config.reference.historyEnabled}, CacheTTL: config.reference.cacheTTL, Artifacts: artifacts, ArtifactConfigurationError: artifactDiagnostic})
 	if err != nil {
 		return safeStartupError(redactor, "configure shared proxy client", err)
 	}
-	if workerOnly {
-		worker, err := batch.NewWorker(temporalClient, config.batch.taskQueue, activities)
-		if err != nil {
-			return safeStartupError(redactor, "configure batch worker", err)
-		}
-		if err = worker.Start(); err != nil {
-			return safeStartupError(redactor, "start batch worker", err)
-		}
-		defer worker.Stop()
-		telemetryRuntime.Logger().InfoContext(ctx, "batch worker started", "namespace", config.batch.namespace, "task_queue", config.batch.taskQueue, "pool_id", config.batch.poolID)
-		var failures <-chan error
-		if owned, ok := worker.(interface{ Errors() <-chan error }); ok {
-			failures = owned.Errors()
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case err := <-failures:
-			return safeStartupError(redactor, "batch worker failed", err)
-		}
+	batchRuntime, err := startBatchRuntime(startupContext, config, pool, artifacts, service, telemetryRuntime)
+	if err != nil {
+		return safeStartupError(redactor, "configure durable batches", err)
+	}
+	if batchRuntime != nil {
+		defer batchRuntime.close()
 	}
 	telemetry, err := gateway.NewTelemetry(telemetryRuntime.TracerProvider(), telemetryRuntime.MeterProvider())
 	if err != nil {
@@ -144,8 +117,8 @@ func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv fun
 	}
 	var accepting atomic.Bool
 	var jobAPI httpapi.BatchService
-	if jobs != nil {
-		jobAPI = jobs
+	if batchRuntime != nil {
+		jobAPI = batchRuntime.service
 	}
 	accepting.Store(true)
 	api, err := httpapi.New(httpapi.Config{
@@ -185,12 +158,27 @@ func runGatewayRuntime(ctx context.Context, stdout, stderr io.Writer, getenv fun
 		return safeStartupError(redactor, "serve HTTP", serveErr)
 	case <-ctx.Done():
 		accepting.Store(false)
-		shutdownContext, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), config.maxRunDuration+httpShutdownMargin)
+		if gate != nil {
+			gate.Drain()
+		}
+		var batchWG sync.WaitGroup
+		shutdownTimeout := config.maxRunDuration + httpShutdownMargin
+		if batchRuntime != nil {
+			shutdownTimeout = max(shutdownTimeout, batch.MaximumGenerationBudget+15*time.Second)
+			batchWG.Add(1)
+			go func() {
+				defer batchWG.Done()
+				batchRuntime.stop()
+			}()
+		}
+		shutdownContext, cancelShutdown := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 		defer cancelShutdown()
-		if err := server.Shutdown(shutdownContext); err != nil {
+		shutdownErr := server.Shutdown(shutdownContext)
+		batchWG.Wait()
+		if shutdownErr != nil {
 			cancelServer()
 			_ = server.Close()
-			return safeStartupError(redactor, "shut down HTTP", err)
+			return safeStartupError(redactor, "shut down HTTP", shutdownErr)
 		}
 		cancelServer()
 		serveErr := <-serveErrors

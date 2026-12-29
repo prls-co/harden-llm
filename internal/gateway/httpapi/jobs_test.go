@@ -70,7 +70,7 @@ func TestJobAPIValidatesBeforeAdmissionAndUsesBearerScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `[{"custom_id":"one","generation":{"upstream":"cpa","model":"gpt-6-luna","messages":[{"role":"user","content":"Return ok"}],"callType":"text","toolChoice":{},"reasoning_effort":"low","providerOptions":{"max_output_tokens":128,"stream":true,"temperature":1},"parallel_tool_calls":true,"timeout_ms":300000,"timeout_defaulted":true}}]`
+	const want = `[{"custom_id":"one","generation":{"upstream":"cpa","model":"gpt-6-luna","messages":[{"role":"user","content":"Return ok"}],"callType":"text","toolChoice":{},"reasoning_effort":"low","providerOptions":{"max_output_tokens":128,"stream":true,"temperature":1},"parallel_tool_calls":true,"timeout_ms":300000}}]`
 	if string(got) != want {
 		t.Fatalf("batch snapshot bytes changed: %s", got)
 	}
@@ -93,14 +93,14 @@ func TestJobResultWaitsThenDeliversTerminalResults(t *testing.T) {
 	}
 }
 
-// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-496
+// SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-475
 func TestJobGenerationDeadlineContract(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		timeout  int64
 		status   int
 		resolved int64
-	}{{0, 202, 300000}, {300000, 202, 300000}, {900000, 202, 900000}, {900001, 400, 0}, {-1, 400, 0}} {
+	}{{0, 202, 300000}, {1, 202, 1}, {300000, 202, 300000}, {300001, 400, 0}, {900000, 400, 0}, {-1, 400, 0}} {
 		fixture := &jobFixture{status: batch.Status{JobID: "fixture", Counts: batch.Counts{Total: 1, Queued: 1}}}
 		api := &API{jobs: fixture}
 		body := fmt.Sprintf(`{"items":[{"custom_id":"one","request":{"model":"gpt-6-luna","input":"hello","harden":{"timeout_ms":%d}}}]}`, tc.timeout)

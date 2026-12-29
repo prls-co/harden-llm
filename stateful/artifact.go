@@ -63,6 +63,10 @@ func (store *ArtifactStore) OpenBatchResult(ctx context.Context, hash, jobID, id
 	}
 	response, err := store.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(store.bucket), Key: aws.String(store.runPrefix(hash, jobID) + id)})
 	if err != nil {
+		var apiErr smithy.APIError
+		if errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NoSuchKey" || apiErr.ErrorCode() == "NotFound") {
+			return nil, &OperationError{Code: "artifact_not_found", Message: "Garage batch result was not found."}
+		}
 		return nil, &OperationError{Code: "artifact_read_failed", Message: "Garage result retrieval failed.", cause: err}
 	}
 	return response.Body, nil

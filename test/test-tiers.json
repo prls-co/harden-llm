@@ -364,7 +364,7 @@
       "tier": "T3",
       "resourceClass": "release",
       "command": ["go", "test", "-race", "-p=${HARDEN_LLM_TEST_PACKAGE_SLOTS}", "./...", "-tags=integration", "-count=1"],
-      "packageSlots": 2,
+      "packageSlots": 1,
       "dependsOn": [],
       "timeoutMs": 3000000,
       "cleanupOwner": "integration-pool",

@@ -9,16 +9,16 @@ import (
 	"io"
 	"time"
 
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
 const strategyReservation int64 = 32768
 const strategyUnknownReservation int64 = 32768
 
 type StrategyActor struct {
-	Name           string       `json:"name"`
-	Policy         batch.Policy `json:"policy"`
-	ShareWithFirst bool         `json:"shareWithFirst"`
+	Name           string           `json:"name"`
+	Policy         admission.Policy `json:"policy"`
+	ShareWithFirst bool             `json:"shareWithFirst"`
 	// Only a background load generator may treat an explicit refusal as its
 	// terminal offered-load outcome. Application work retains quota retries.
 	RefusalIsTerminal bool `json:"refusalIsTerminal"`
@@ -26,7 +26,7 @@ type StrategyActor struct {
 
 // StrategyOfferedTraffic is a distinct experiment, not the queued-work oracle.
 // New background offers stop at t=189; actual completion is measured separately.
-func StrategyOfferedTraffic(p batch.Policy, calls int) ([]StrategyActor, []StrategyItem) {
+func StrategyOfferedTraffic(p admission.Policy, calls int) ([]StrategyActor, []StrategyItem) {
 	actors, items := StrategyWorkload(p, calls, true, false)
 	items = items[:calls]
 	actors[1].RefusalIsTerminal = true
@@ -44,7 +44,7 @@ func StrategyOfferedTraffic(p batch.Policy, calls int) ([]StrategyActor, []Strat
 // StrategyWorkload offers the same independent competing demand in every case:
 // 100 items before the foreground starts, then one per second for 100 seconds.
 // Offered times do not depend on either controller's success or refusal rate.
-func StrategyWorkload(p batch.Policy, calls int, competing, shared bool) ([]StrategyActor, []StrategyItem) {
+func StrategyWorkload(p admission.Policy, calls int, competing, shared bool) ([]StrategyActor, []StrategyItem) {
 	actors := []StrategyActor{{Name: "foreground", Policy: p}}
 	var items []StrategyItem
 	foregroundAt := time.Duration(0)
@@ -98,14 +98,14 @@ type StrategySnapshot struct {
 	Active, Peak                                                         int
 	ReportedTokens, UnknownTokenReserve, ActiveTokenReserve, TokenBudget int64
 	Actors                                                               []StrategyActorStats
-	Controllers                                                          []batch.Controller
+	Controllers                                                          []admission.Controller
 	ForegroundAdmittedAfterBackgroundFinished                            int
 }
 type StrategyEngine struct {
 	Started                               time.Time
 	Actors                                []StrategyActor
 	Items                                 []StrategyItem
-	Controllers                           []batch.Controller
+	Controllers                           []admission.Controller
 	Active, Peak                          int
 	StopReason                            string
 	Budget, ReportedTokens, UnknownTokens int64
@@ -134,7 +134,7 @@ func NewStrategyEngine(at time.Time, actors []StrategyActor, items []StrategyIte
 			e.control = append(e.control, 0)
 		} else {
 			e.control = append(e.control, len(e.Controllers))
-			e.Controllers = append(e.Controllers, batch.NewController(a.Policy))
+			e.Controllers = append(e.Controllers, admission.NewController(a.Policy))
 			e.controlActive = append(e.controlActive, 0)
 		}
 	}
@@ -271,7 +271,7 @@ func (e *StrategyEngine) Done() bool {
 	return true
 }
 func (e *StrategyEngine) Snapshot(now time.Time) StrategySnapshot {
-	s := StrategySnapshot{At: now, ElapsedMs: now.Sub(e.Started).Milliseconds(), StopReason: e.StopReason, Active: e.Active, Peak: e.Peak, ReportedTokens: e.ReportedTokens, UnknownTokenReserve: e.UnknownTokens, ActiveTokenReserve: int64(e.Active) * strategyReservation, TokenBudget: e.Budget, Actors: append([]StrategyActorStats(nil), e.stats...), Controllers: append([]batch.Controller(nil), e.Controllers...)}
+	s := StrategySnapshot{At: now, ElapsedMs: now.Sub(e.Started).Milliseconds(), StopReason: e.StopReason, Active: e.Active, Peak: e.Peak, ReportedTokens: e.ReportedTokens, UnknownTokenReserve: e.UnknownTokens, ActiveTokenReserve: int64(e.Active) * strategyReservation, TokenBudget: e.Budget, Actors: append([]StrategyActorStats(nil), e.stats...), Controllers: append([]admission.Controller(nil), e.Controllers...)}
 	for a := range s.Actors {
 		first := time.Duration(1<<63 - 1)
 		for _, v := range e.Items {

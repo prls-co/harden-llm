@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prls-co/harden-llm/stateful/batch"
+	"github.com/prls-co/harden-llm/stateful/admission"
 )
 
 func TestStrategyControllerUnderChangingSharedQuotaModels(t *testing.T) {
@@ -19,7 +19,7 @@ func TestStrategyControllerUnderChangingSharedQuotaModels(t *testing.T) {
 			for _, window := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/shared=%t/window=%t", model, shared, window), func(t *testing.T) {
 					at := time.Unix(1000, 0)
-					p := batch.DefaultPolicy()
+					p := admission.DefaultPolicy()
 					if !window {
 						p.WindowRequests = 0
 					}
@@ -123,7 +123,7 @@ func TestStrategyControllerUnderChangingSharedQuotaModels(t *testing.T) {
 }
 
 func TestStrategyWorkloadOffersIdenticalCompetingDemand(t *testing.T) {
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	a, x := StrategyWorkload(p, 1000, true, false)
 	p.WindowRequests = 0
 	b, y := StrategyWorkload(p, 1000, true, false)
@@ -149,7 +149,7 @@ func TestStrategyWorkloadOffersIdenticalCompetingDemand(t *testing.T) {
 
 func TestStrategyEngineRetriesRefusalsButNeverUnknownOutcomes(t *testing.T) {
 	at := time.Unix(1000, 0)
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	p.Concurrency, p.Burst = 1, 1
 	p.WindowRequests = 0
 	e, err := NewStrategyEngine(at, []StrategyActor{{Name: "foreground", Policy: p}}, []StrategyItem{{Actor: 0}, {Actor: 0}}, 100000)
@@ -184,7 +184,7 @@ func TestStrategyEngineRetriesRefusalsButNeverUnknownOutcomes(t *testing.T) {
 
 func TestStrategySharedControllerEnforcesCombinedConcurrency(t *testing.T) {
 	at := time.Unix(1000, 0)
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	p.Concurrency = 2
 	actors := []StrategyActor{{Name: "a", Policy: p}, {Name: "b", Policy: p, ShareWithFirst: true}}
 	e, err := NewStrategyEngine(at, actors, []StrategyItem{{Actor: 0}, {Actor: 0}, {Actor: 1}, {Actor: 1}}, 100000)
@@ -203,7 +203,7 @@ func TestStrategySharedControllerEnforcesCombinedConcurrency(t *testing.T) {
 
 func TestStrategyBudgetAndPolicyStopPreventNewDispatch(t *testing.T) {
 	at := time.Unix(1000, 0)
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	for _, reason := range []string{"budget", "policy"} {
 		t.Run(reason, func(t *testing.T) {
 			budget := int64(100000)
@@ -235,7 +235,7 @@ func TestStrategyBudgetAndPolicyStopPreventNewDispatch(t *testing.T) {
 
 func TestStrategyRunnerDrainsCallsOnCancellation(t *testing.T) {
 	at := time.Now()
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	p.Concurrency = 2
 	e, err := NewStrategyEngine(at, []StrategyActor{{Name: "a", Policy: p}}, []StrategyItem{{Actor: 0}, {Actor: 0}, {Actor: 0}}, 100000)
 	if err != nil {
@@ -266,7 +266,7 @@ func TestStrategyRunnerDrainsCallsOnCancellation(t *testing.T) {
 // SPEC-HARDEN-LLM-SELF-HOSTED-TESTS-001 TEST-483
 func TestOfferedBackgroundRefusalsAreTerminalWithoutWeakeningForegroundRetries(t *testing.T) {
 	at := time.Unix(1000, 0)
-	p := batch.DefaultPolicy()
+	p := admission.DefaultPolicy()
 	p.Concurrency = 1
 	p.Burst = 1
 	p.WindowRequests = 0
@@ -309,7 +309,7 @@ func TestOfferedBackgroundRefusalsAreTerminalWithoutWeakeningForegroundRetries(t
 }
 
 func TestOfferedTrafficHasBoundedPhasesAndStopsNewArrivals(t *testing.T) {
-	actors, items := StrategyOfferedTraffic(batch.DefaultPolicy(), 1000)
+	actors, items := StrategyOfferedTraffic(admission.DefaultPolicy(), 1000)
 	if len(actors) != 2 || len(items) != 1175 || !actors[1].RefusalIsTerminal || actors[0].RefusalIsTerminal || actors[1].ShareWithFirst {
 		t.Fatal("offered workload contract wrong")
 	}
@@ -325,7 +325,7 @@ func TestOfferedTrafficHasBoundedPhasesAndStopsNewArrivals(t *testing.T) {
 		t.Fatal("background phases changed", counts)
 	}
 	// The queued-work comparison must retain its original all-1,200-success contract.
-	oldActors, oldItems := StrategyWorkload(batch.DefaultPolicy(), 1000, true, false)
+	oldActors, oldItems := StrategyWorkload(admission.DefaultPolicy(), 1000, true, false)
 	if len(oldItems) != 1200 || oldActors[1].RefusalIsTerminal {
 		t.Fatal("existing comparison was weakened")
 	}
