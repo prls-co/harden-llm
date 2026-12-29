@@ -1,0 +1,264 @@
+{
+  "version": "v0.3.0",
+  "branch": "main",
+  "source": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+  "verifiedAt": "2026-12-29T19:58:32Z",
+  "issue": {
+    "url": "https://github.com/prls-co/harden-llm/issues/201",
+    "adr": "docs/adr/ADR-HLLM-037-single-egress-cpa-gate-and-temporal-jobs.md",
+    "issuesClosed": [
+      201
+    ]
+  },
+  "certification": {
+    "mainChecks": [
+      {
+        "name": "Harden-LLM test hierarchy",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/52590640598",
+        "conclusion": "success",
+        "headSha": "6b4fc8d15a5971e7a565fb3caa974416cd19561f"
+      },
+      {
+        "name": "CodeQL",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/52590639455",
+        "conclusion": "success",
+        "headSha": "6b4fc8d15a5971e7a565fb3caa974416cd19561f"
+      }
+    ],
+    "devChecks": [
+      {
+        "name": "Harden-LLM test hierarchy",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/52590640568",
+        "conclusion": "success",
+        "headSha": "6b4fc8d15a5971e7a565fb3caa974416cd19561f"
+      },
+      {
+        "name": "Harden-LLM branch environments (build)",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/52586821414",
+        "conclusion": "success",
+        "headSha": "8cecede984046c1ff1b3832cea4b594d25a70ed8"
+      },
+      {
+        "name": "Harden-LLM branch environments (reconcile)",
+        "url": "https://github.com/prls-co/harden-llm/actions/runs/52591162858",
+        "conclusion": "success",
+        "headSha": "6b4fc8d15a5971e7a565fb3caa974416cd19561f"
+      }
+    ],
+    "releaseRun": "https://github.com/prls-co/harden-llm/actions/runs/52590638339/attempts/1",
+    "releaseTaskCount": 30,
+    "evaluations": {
+      "EVAL-010": {
+        "peakInFlightMax": 128,
+        "unstoppedIsolatedGrants": 192,
+        "duplicateUpstreamPosts": 0,
+        "commitFaultMutations": 0,
+        "workflowHistoryEventsMaxBound": 4000,
+        "passed": true
+      },
+      "EVAL-011": {
+        "baselineNonTestGoLOC": 5778,
+        "candidateNonTestGoLOC": 2013,
+        "nonTestReductionPct": 65.2,
+        "baselineCombinedGoLOC": 13261,
+        "candidateCombinedGoLOC": 3492,
+        "combinedReductionPct": 73.7,
+        "stdlibOnlyAdmissionViolations": 0,
+        "temporalBoundaryViolations": 0,
+        "passed": true
+      },
+      "EVAL-012": {
+        "preDispatchExpiryPosts": 0,
+        "postDispatchUncertainPosts": 1,
+        "luna180sCompletionPass": 1,
+        "cacheUncertaintyReplays": 0,
+        "crossKeyIsolationLeaks": 0,
+        "passed": true
+      },
+      "queryAnalyticsConsumerRaceCheck": {
+        "packages": [
+          "./internal/agent/capabilities",
+          "./internal/agent/pipeline"
+        ],
+        "passed": true
+      }
+    }
+  },
+  "descriptor": {
+    "checkpoint": "checkpoints/production-before-v0.3.0.json",
+    "beforeSha256": "75a0c6025e4ef5e5ca75825a4096295840a42c9204f724c980a7ebacb32238c7",
+    "afterSha256": "332e297dec9432ba96d03e4f170c52217bb8a3a891ebca6213918eb427c068eb"
+  },
+  "production": {
+    "url": "https://harden-llm.prls.co",
+    "previousGatewaySource": "7edd986e9fbc52bd54a8d8edd42261a0061506d1",
+    "previousGatewayImage": "sha256:4893a77cae1d92c4979f944d656d7c1450f75eec82fae35486927dd9b1a187b9",
+    "previousWebSource": "7edd986e9fbc52bd54a8d8edd42261a0061506d1",
+    "previousWebImage": "sha256:20c04080f9579618390586aad64f28a6b9d23d75081bda5dd9e99ac12292dfca",
+    "retiredServices": [
+      "harden-llm-batch-worker"
+    ],
+    "terminatedRetiredWorkflows": [
+      "hllm-cpa-pool-v1/cpa-production"
+    ],
+    "components": {
+      "harden-llm-gateway": {
+        "containerId": "888df6893842a7d0c66b6bc4f6be9ed17e4de682103fbbd8ddf3f55aeca801ed",
+        "image": "sha256:d45d812132b3515c9f992ee36bf0dcc0276f2344358dae4c8a6fc8823451e144",
+        "tag": "harden-llm-gateway:release-6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+        "startedAt": "2026-12-29T19:29:57.234293802Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "stopTimeoutSeconds": 330,
+        "source": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+        "binaryVersion": "6b4fc8d15a5971e7a565fb3caa974416cd19561f"
+      },
+      "harden-llm-web": {
+        "containerId": "c0ef466e50720817972c9f7f686432fa2e8ddfab82931e047e60a70249242b7d",
+        "image": "sha256:a677bd4db1ec2b1c02a9902c174a2b1342313f47a56a591213f4569404357627",
+        "tag": "harden-llm-web:release-6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+        "startedAt": "2026-12-29T19:30:07.461581501Z",
+        "status": "running",
+        "health": "healthy",
+        "restarts": 0,
+        "source": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+        "internalHealthz": "HTTP 200 {\"status\":\"ok\"}"
+      }
+    },
+    "schema": {
+      "service": "gateway-schema",
+      "image": "sha256:d45d812132b3515c9f992ee36bf0dcc0276f2344358dae4c8a6fc8823451e144",
+      "tag": "harden-llm-gateway:release-6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+      "command": [
+        "schema"
+      ],
+      "batchSchemaVersion": 2,
+      "gatewayApplyExitCode": 0,
+      "verifiedBeforeApplicationStartup": true
+    },
+    "controllerEquivalent": {
+      "gatewayAndWeb": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+      "supportServices": 5,
+      "totalManagedServices": 7
+    },
+    "retainedSupportContainers": [
+      "otel-collector",
+      "loki",
+      "prometheus",
+      "tempo",
+      "grafana"
+    ],
+    "supportContainerStatus": {
+      "otel-collector": {
+        "containerId": "32daddb31bd7018423b62b1ee1ad270b2241fc777489b89bb33d005d7b73c1d3",
+        "image": "sha256:125bdbeb7590cc1952c5b3430ecf14063568980c2c93d5b38676cc0446ed8108",
+        "startedAt": "2026-11-14T21:40:25.525845168Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "loki": {
+        "containerId": "8398992c73d5fc0872c236e31c6d9bb18aea7d7ab601296694f6ed95751b59b3",
+        "image": "sha256:191d4fdfb7264f16989f0a57f320872620a5a7c2ceeec6229212c4190ec49b86",
+        "startedAt": "2026-11-14T21:40:25.907074317Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "prometheus": {
+        "containerId": "4122d08a7710d0466c98671073133b9d1e85cc060f11345bc589f16ccfdd2bfb",
+        "image": "sha256:69f5241418838263316593f7274a304b095c40bcf22e57272865da91bd60a8ac",
+        "startedAt": "2026-12-29T19:31:36.217898951Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "tempo": {
+        "containerId": "3a3d4416cbea42537c684220d5ae6f59910bfc8632ee234b0c349fa6df67eefc",
+        "image": "sha256:ee21727732c7a7199cb71c3eee9153bbf23f9b0b87619f0555a0cf21a67f1a33",
+        "startedAt": "2026-11-14T21:40:25.991980479Z",
+        "status": "running",
+        "restarts": 0
+      },
+      "grafana": {
+        "containerId": "93c87fe0939c4bd5bc0099cd97101209d96f32f2f9d0ef6e6663129c861dc571",
+        "image": "sha256:5dad0df181cb644a14e13617b913b261a54f7d4fd4510721dba420929f35bea2",
+        "startedAt": "2026-11-14T21:40:26.012653882Z",
+        "status": "running",
+        "restarts": 0
+      }
+    },
+    "embeddedBatchWorker": {
+      "namespace": "harden-llm-production",
+      "taskQueue": "harden-llm-batch-v3",
+      "poolId": "cpa-production",
+      "pollers": {
+        "workflow": {
+          "identity": "7@888df6893842@",
+          "ownedPollerCount": 1,
+          "taskQueueType": "workflow"
+        },
+        "activity": {
+          "identity": "7@888df6893842@",
+          "ownedPollerCount": 1,
+          "taskQueueType": "activity"
+        }
+      }
+    },
+    "observability": {
+      "cpaGateGauges": [
+        "hllm_cpa_gate_active",
+        "hllm_cpa_gate_cooling",
+        "hllm_cpa_gate_oldest_active_age_ms",
+        "hllm_cpa_gate_paused",
+        "hllm_cpa_gate_waiters"
+      ],
+      "alertRuleGroup": "harden-llm-cpa-gate",
+      "alertRules": [
+        "HardenLLMCPAGateSlotWedged",
+        "HardenLLMCPAGateWaitersStuck",
+        "HardenLLMCPAGateAccountPaused"
+      ]
+    },
+    "http": "TEST-435 (models=53, history.rows=1610, history.tableBytes=12107776), Portal /login HTTP 200, and Phoenix internal /healthz HTTP 200 passed with zero inference calls",
+    "inferenceCallsDuringAcceptance": 0,
+    "deployedBrowserLayoutChecked": false
+  },
+  "dev": {
+    "url": "https://harden-llm-dev.prls.co",
+    "source": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+    "deploymentID": 8939463774,
+    "components": {
+      "gateway": {
+        "image": "harden-llm-preview-gateway:8cecede984046c1ff1b3832cea4b594d25a70ed8",
+        "imageID": "sha256:5c8bc6c4cd4b1394075f1bb28b0af194c7359508602ec07d17d2e75179ee68c4",
+        "release": "8cecede984046c1ff1b3832cea4b594d25a70ed8"
+      },
+      "web": {
+        "image": "harden-llm-preview-web:8cecede984046c1ff1b3832cea4b594d25a70ed8",
+        "imageID": "sha256:64d14b1a4579eb4fa21c8b1ca4a09119707bc28de2215d6ca1e43327dc64329c",
+        "release": "8cecede984046c1ff1b3832cea4b594d25a70ed8"
+      }
+    },
+    "http": "/healthz 200, /readyz 200, / 302 to https://a.prls.co/login?return_to=https%3A%2F%2Fharden-llm-dev.prls.co%2F, /v1/models 401",
+    "inferenceCallsDuringAcceptance": 0,
+    "browserLayoutChecked": false
+  },
+  "publication": {
+    "tag": "v0.3.0",
+    "url": "https://github.com/prls-co/harden-llm/releases/tag/v0.3.0",
+    "publishedAt": "2026-12-29T19:57:24Z",
+    "module": {
+      "source": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+      "version": "v0.3.0",
+      "module": "github.com/prls-co/harden-llm",
+      "goProxyLatest": "v0.3.0",
+      "registryOrigin": "6b4fc8d15a5971e7a565fb3caa974416cd19561f",
+      "sum": "h1:fmLJeFujlrwGFv2SmG86kl9mPFKKNxmTWyhfsMuyqZk=",
+      "goModSum": "h1:9+umqrD/ejFc4ipgFGXeVMdYJWyi+AC4Tl6cVVM8+IM=",
+      "sumdbRecord": 75266775,
+      "zipSHA256": "e1635ef1dbe886937857e37832f184658a424c9e4d67e2731c88bdb27b4f7f55",
+      "zipBytes": 4894187,
+      "freshInstall": "github.com/prls-co/harden-llm/cmd/harden-llm-gateway",
+      "checksumsVerified": true
+    }
+  }
+}
