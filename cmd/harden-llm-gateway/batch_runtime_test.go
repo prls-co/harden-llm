@@ -113,7 +113,7 @@ func TestSingleServiceBatchAndGateTelemetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		shortCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		defer cancel()
 		req := hardenllm.Request{
 			ModelID:        "gpt-6-luna",

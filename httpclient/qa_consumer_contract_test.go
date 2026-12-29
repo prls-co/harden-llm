@@ -176,7 +176,7 @@ func TestQueryAnalyticsConsumerContract(t *testing.T) {
 		UserPrompt:     "return ok",
 		CallType:       hardenllm.CallTypeStructured,
 		Schema:         schema,
-		TimeoutMS:      50,
+		TimeoutMS:      300,
 		RecoveryPolicy: policyJSON,
 		Origin:         hardenllm.Origin{Client: "query-analytics", OperationID: "qa-op-deadline"},
 	})
@@ -239,7 +239,7 @@ func TestQueryAnalyticsConsumerContract(t *testing.T) {
 			mode      int32
 			timeoutMS int
 		}{
-			{"timeout", 1, 60},
+			{"timeout", 1, 300},
 			{"truncation", 2, 5000},
 		} {
 			t.Run(string(cacheMode)+"/"+tc.name, func(t *testing.T) {

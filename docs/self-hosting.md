@@ -39,43 +39,40 @@ with their verified image identities and source SHA. The descriptor contains
 paths and identities, never credentials. Review its allowed differences before
 application; the first shared-database cutover changes the gateway's networks.
 
-For a batch installation, update both gateway and worker image overrides,
-expected image IDs and release environment identities to the same accepted
-tag, digest and full SHA before the first check. Follow the [scoped commands
+For a batch installation ([ADR-HLLM-037](adr/ADR-HLLM-037-single-egress-cpa-gate-and-temporal-jobs.md)),
+the embedded Temporal worker runs inside `harden-llm-gateway` using
+`deploy/batch/compose.yml` (`stop_grace_period: 330s`, default task queue
+`harden-llm-batch-v3`); there is no separate `harden-llm-batch-worker` service
+or `batch-upgrade`/`batch-policy` command. Before cutting over an existing V2
+host, drain active V2 workflows, stop and remove the retired
+`harden-llm-batch-worker` container, and remove `harden-llm-batch-worker` from
+`/home/kirill/.config/harden-llm/production.json`. Follow the [scoped commands
 and exit table](../plans/gateway-image-build-deployment-spec.md#5-deployment-contract)
-and [worker readiness procedure](cpa-batch-jobs.md#21-production-controller-rollout).
+and [single-gateway rollout procedure](cpa-batch-jobs.md#21-production-controller-rollout).
 
-1. Check the worker alone with `--services harden-llm-batch-worker
-   --expected-release "$release_sha"`. Exit 0 means equivalent. For exit 2,
-   inspect every difference and apply the same scope only after review.
-   Exit 1 requires diagnosis. These rules apply to each service in both directions.
-2. Require worker convergence, `batch-upgrade` reporting `v2_ready` for
-   the configured pool with matching active generation, and
-   fresh workflow, control and provider pollers belonging to the worker.
-   The command's `outstanding` value counts current V2 permits.
-3. Check and, when reviewed differences require it, apply
-   `--services harden-llm-gateway --expected-release "$release_sha"`.
-   With the base descriptor alone, start at this gateway stage. Only when the
-   approved production scope includes a separately certified web image (such as
-   changed Phoenix sources, locked dependencies, OpenAPI schema, base images or
-   runtime OS packages), set the web image override, expected image ID and both
-   web release variables to its accepted identity, then check/apply web with
-   `web_sha`. At the `v0.2.3` checkpoint gateway, worker and Phoenix web all
-   run `7edd986` (`api/openapi.yaml`, Phoenix UI/LiveView and locked Hex
-   dependencies changed since `v0.2.0`/`v0.2.2`). Verify final scoped
-   equivalence, identities and HTTP health.
-4. For rollback first confirm prior schema and batch compatibility. Restore
-   just the matching gateway/worker image and release fields in the current
-   descriptor. Batch installations repeat worker, readiness and gateway stages.
-   A base installation begins at gateway. Revert web separately when selected.
-   Follow the [rollback procedure](../plans/gateway-image-build-deployment-spec.md#6-rollback).
+1. Check and, when reviewed differences require it, apply
+   `--services harden-llm-gateway --expected-release "$release_sha"`. Exit 0
+   means equivalent. For exit 2, inspect every difference and apply the same
+   scope only after review. Exit 1 requires diagnosis.
+2. When applying a changed gateway, `gateway-schema` runs once with the accepted
+   gateway image before `harden-llm-gateway` starts (cutting batch tables cleanly
+   to `hllm_batch_schema_version = 2` while keeping reference tables untouched),
+   and Compose `--wait` verifies gateway HTTP health. Only when the approved
+   production scope includes a separately certified web image (such as changed
+   Phoenix sources, locked dependencies, OpenAPI schema, base images or runtime
+   OS packages), set the web image override, expected image ID and both web
+   release variables to its accepted identity, then check/apply web with
+   `web_sha`. Verify final scoped equivalence, identities, HTTP health,
+   `hllm_cpa_gate_*` Prometheus metrics, and `harden-llm-batch-v3` pollers.
+3. For rollback first confirm prior schema and batch compatibility, drain active
+   `HLLMBatchJobV3` workflows, and restore the matching gateway image and release
+   fields in the descriptor. Revert web separately when selected. Follow the
+   [rollback procedure](../plans/gateway-image-build-deployment-spec.md#6-rollback).
 
-A changed gateway or worker apply runs `gateway-schema` from the accepted
-gateway image and protected database configuration before application startup.
-A frontend-only or equivalent apply runs no schema command. The schema command
-validates and applies compatible additions in separate reference and batch
-transactions. A database already matching the selected image needs no changes.
-The scoped commands preserve shared dependencies.
+A changed gateway apply runs `gateway-schema` from the accepted gateway image
+and protected database configuration before application startup. A frontend-only
+or equivalent apply runs no schema command. The scoped commands preserve shared
+dependencies.
 
 The approved obsolete-resource list is `deploy/reference-reset.json`. Remove
 that old HLLM database container and volume only during the reviewed production

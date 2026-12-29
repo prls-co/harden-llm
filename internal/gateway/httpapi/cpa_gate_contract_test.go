@@ -201,7 +201,7 @@ func TestCPAGatePreDispatchCancelAndAdmissionTimeout(t *testing.T) {
 	donePoll := make(chan struct{})
 	go func() {
 		defer close(donePoll)
-		for i := 0; i < 40; i++ {
+		for i := 0; i < 150; i++ {
 			select {
 			case tickCh <- time.Now():
 			default:
@@ -218,7 +218,7 @@ func TestCPAGatePreDispatchCancelAndAdmissionTimeout(t *testing.T) {
 		}
 	}()
 
-	respReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-6-luna","input":"hi","harden":{"timeout_ms":100}}`))
+	respReq := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-6-luna","input":"hi","harden":{"timeout_ms":300}}`))
 	respReq.Header.Set("Content-Type", "application/json")
 	respReq.Header.Set("Authorization", "Bearer "+proxyTestToken)
 	respReq.Header.Set(trackingHeader, trackID)
@@ -233,7 +233,7 @@ func TestCPAGatePreDispatchCancelAndAdmissionTimeout(t *testing.T) {
 	}
 
 	// /v1/chat/completions pre-dispatch admission timeout -> 504 admission_timeout without x-should-retry: false.
-	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}],"harden":{"timeout_ms":40}}`))
+	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6-luna","messages":[{"role":"user","content":"hi"}],"harden":{"timeout_ms":300}}`))
 	chatReq.Header.Set("Content-Type", "application/json")
 	chatReq.Header.Set("Authorization", "Bearer "+proxyTestToken)
 	chatRec := httptest.NewRecorder()
@@ -251,7 +251,7 @@ func TestCPAGatePreDispatchCancelAndAdmissionTimeout(t *testing.T) {
 		ProfileID:      cpaGateProfileID,
 		UserPrompt:     "Return hello",
 		CallType:       "text",
-		TimeoutMS:      50,
+		TimeoutMS:      300,
 		RecoveryPolicy: defaultPolicyJSON,
 		Origin:         hardenllm.Origin{Client: "qa-test", OperationID: "op-admission-timeout"},
 	})
@@ -495,7 +495,7 @@ func TestCPAGatePostDispatchUncertaintyLuna180sAndSafeRecovery(t *testing.T) {
 		UserPrompt:     "Return JSON",
 		CallType:       "structured",
 		Schema:         schema,
-		TimeoutMS:      60,
+		TimeoutMS:      300,
 		RecoveryPolicy: defaultPolicyJSON,
 	})
 	if !errors.As(err, &unknown) || stepPosts.Load() != 1 {

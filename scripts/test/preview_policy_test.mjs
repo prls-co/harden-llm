@@ -74,20 +74,20 @@ test("image rebuilds follow application inputs, not docs or test-only changes", 
 });
 
 test("gateway and reusable UI inputs rebuild their owning images", () => {
-  for (const input of ["stateful/cpa_admission.go", "stateful/batch/service.go", "httpclient/responses.go", "api/contract.go", "api/openapi.yaml"]) {
+  for (const input of ["stateful/admission/gate.go", "stateful/admission_executor.go", "stateful/batch/types.go", "httpclient/responses.go", "api/contract.go", "api/openapi.yaml"]) {
     assert.deepEqual(changedServices([input]), ["gateway"], input);
   }
   for (const input of ["frontend/packages/harden_llm_ui/lib/harden_llm_ui/profile_widget_state.ex", "frontend/packages/harden_llm_ui/priv/openapi.yaml", "frontend/packages/harden_llm_ui/mix.exs"]) {
     assert.deepEqual(changedServices([input]), ["web"], input);
   }
-  assert.deepEqual(changedServices(["stateful/cpa_admission_test.go", "httpclient/responses_test.go", "api/contract_test.go", "stateful/README.md", "frontend/packages/harden_llm_ui/test/profile_reasoning_test.exs"]), []);
+  assert.deepEqual(changedServices(["stateful/admission/gate_test.go", "httpclient/responses_test.go", "api/contract_test.go", "stateful/README.md", "frontend/packages/harden_llm_ui/test/profile_reasoning_test.exs"]), []);
 });
 
 test("rebuild comparisons use each running component source after a missed rebuild", () => {
   const components = { gateway: { release: "old-gateway" }, web: { release: "old-web" } };
-  const diffs = { "old-gateway": ["stateful/cpa_admission.go", "docs/release.md"], "old-web": ["stateful/cpa_admission.go"] };
+  const diffs = { "old-gateway": ["stateful/admission/gate.go", "docs/release.md"], "old-web": ["stateful/admission_executor.go"] };
   assert.deepEqual(changedComponentServices(components, release => diffs[release]), ["gateway"]);
-  assert.deepEqual(changedComponentServices(components, () => ["docs/release.md", "stateful/cpa_admission_test.go"]), []);
+  assert.deepEqual(changedComponentServices(components, () => ["docs/release.md", "stateful/admission/gate_test.go"]), []);
   assert.deepEqual(changedComponentServices({}, () => assert.fail("missing images need no diff")), ["gateway", "web"]);
 });
 

@@ -2164,49 +2164,25 @@ required subtest per row ID after the validator checks interaction coverage.
 - Actual local TLS/SSE execution must retain bounded CPA correlation/header timing and configured transport capacity; TLS and host policy remain enforced.
 - A positive retry hint on a failed/uncertain outcome pauses new admission, preserves the failed item and its window reservation, allows one recovery probe and cannot let a stale failure invalidate recovery. TEST-476 requires the next independent item to wait at least the hint while the failed item is recorded once; workflow versioning preserves old histories.
 
-### TEST-475: Durable batch HTTP contract
+### TEST-475: Durable batch HTTP contract and uniform 300 s budget
 
 - Coverage gate: `fast`.
-- Tier: T1; `internal/gateway/httpapi/jobs_test.go`.
-- Validate all items before admission, require scoped idempotency, one generation, CPA model/effort, response-cache off and native streaming. Pending result reads return observable 202; terminal reads deliver NDJSON.
-- TEST-480 crosses the actual bearer validator, PostgreSQL and provider boundaries for isolation and idempotency.
-
-### TEST-476: Temporal scheduling and durable deadlines
-
-- `rollover_research_test.go` characterizes history-length and server-suggested continuation: a 120-second in-flight generation blocks one queued item despite a spare slot for 119 seconds. Continuation retains the queued item and the following run executes it exactly once. This is a local characterization of a throughput limitation, not uninterrupted admission or provider evidence.
-
-- Coverage gate: `fast`.
-- Tier: T1; `stateful/batch/workflows_test.go` uses the Temporal SDK virtual-time environment.
-- Assert a rejected item returns through the dispatcher, successful items are not retried, cooldown metadata is published and the overall job deadline expires queued work. No public network or provider credentials. A new job after 35 idle minutes cannot bypass an account pause; explicit resume performs one recovery probe. Successful completions coalesce metadata writes without losing the five-second heartbeat.
-- Retained synthetic Temporal history replays offline after a real throttle/cooldown/worker restart; workflow changes must preserve V1 replay compatibility.
-
-### TEST-477: PostgreSQL batch durability and isolation
-
-- Coverage gate: `release`.
-- Tier: T3; `stateful/batch/store_integration_test.go`, existing `go-integration` task.
-- Use a process-owned PostgreSQL lease. Assert additive/idempotent schema setup, independent bearer scopes, immutable manifests/results, conflicting idempotency keys, no duplicate active generation, known-refusal retry and truthful terminal counts.
+- Tier: T1; `internal/gateway/httpapi/jobs_test.go`, `stateful/batch/budget_test.go`.
+- Validate all items before admission, require scoped idempotency, one generation, CPA model/effort, response-cache off, native streaming, and one uniform 300-second (`1..300000` ms) generation budget matching byte-identical `api/openapi.yaml` and `frontend/packages/harden_llm_ui/priv/openapi.yaml`. Pending result reads return observable 202; terminal reads deliver NDJSON.
+- TEST-556 crosses the actual bearer validator, PostgreSQL, Garage, Temporal, and provider boundaries for isolation and idempotency.
 
 ### TEST-478: Batch client waiting and verified downloads
 
 - Coverage gate: `fast`.
 - Tier: T1; `httpclient/jobs_test.go`.
 - Exercise real local HTTP responses against canonical OpenAPI. Waiting reports quota state without an inference POST and requires an overall deadline. Missing/duplicate result records are rejected; validated success/error totals must match terminal status.
-- V2 `execution_deadline` and `finalization_deadline` remain available in status and progress callbacks; legacy omission stays nil rather than inventing a deadline.
 - TEST-478 and TEST-482 client fixtures use process-owned TLS servers and their trusted clients. Exact request counts, bearer/path checks, cancellation and no-replay assertions remain unchanged; unrelated plaintext loopback probes cannot enter those handlers. Production client behavior is unchanged.
 
 ### TEST-479: Self-hosted batch composition configuration
 
 - Coverage gate: `fast`.
 - Tier: T0; `cmd/harden-llm-gateway/batch_config_test.go`.
-- Default disabled. Enabled mode requires an explicit self-hosted Temporal endpoint, namespace, trusted CPA pool/upstream and bounded independent controls. Invalid settings produce safe diagnostics. SDK imports are restricted by TEST-003 and ADR-HLLM-035. Native Compose resolution proves the opt-in worker shares the backend image, protected effects and private Temporal network without introducing another database or Temporal service.
-
-### TEST-480: Real Temporal batch execution and restart recovery
-
-- Coverage gate: `release`.
-- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- The existing runner owns pinned self-hosted Temporal/PostgreSQL/Garage containers. Each case leases its own database, namespace and artifact scope, with bounded cleanup. No browser or public provider.
-- Assert 1000 separate native SSE generations and 1000 distinct schema/nonce-validated result records, bounded HTTP overlap, complete timing/usage, idempotent submission and cross-key rejection. Stop/restart the worker during a known cooldown; 24 items must finish with exactly 25 provider attempts including the one explicit refusal.
+- Default disabled. Enabled mode requires an explicit self-hosted Temporal endpoint, namespace, trusted CPA pool/upstream, default task queue `harden-llm-batch-v3`, and bounded independent controls. Invalid settings produce safe diagnostics. SDK imports are restricted by TEST-551 and ADR-HLLM-037. Native Compose resolution (TEST-033, TEST-235) proves the single-gateway batch overlay attaches `HARDEN_LLM_BATCH_*`, `batch-temporal`, and `stop_grace_period: 330s` directly to `harden-llm-gateway` without a separate worker container, database, or Temporal service.
 
 
 ### TEST-481: Explicit live CPA through durable batch API
@@ -2321,189 +2297,15 @@ required subtest per row ID after the validator checks interaction coverage.
 
 - The original non-accumulating pacer admitted one call per workflow decision and failed the unchanged eight-minute job deadline (first job: 593 successes, 407 deadline failures). TEST-474 now requires ten elapsed credits after 100 ms at 100 starts/second, bounds idle catch-up by the configured burst and prevents repeated same-time admission. A version marker preserves old histories; the full 10,000-result oracle and deadline remain unchanged.
 
-### TEST-496: CPA generation snapshots and pre-output refusal safety
+Note: V1/V2 distributed SQL/Temporal ledger cases (`TEST-476`, `TEST-477`, `TEST-480`, `TEST-496`–`TEST-516`, `TEST-519`, `TEST-521`–`TEST-528`, `TEST-530`, `TEST-531`, and `TEST-543`) were retired under `ADR-HLLM-037` and replaced by the single-egress admission gate and `HLLMBatchJobV3` cases `TEST-550`–`TEST-558` below.
 
-- Type / verifies: unit; issue #134 phase P1.
+### TEST-517: Ordinary CPA per-dispatch admission and uncertainty
+
+- Type / verifies: unit; ordinary CPA admission boundary.
 - Coverage gate: `fast`.
-- Location: `stateful/batch/budget_test.go`, `internal/gateway/httpapi/jobs_test.go`.
-- Command: `go test ./stateful/batch ./internal/gateway/httpapi -run 'TestGenerationBudget|TestGenerationRefusal|TestJobGenerationDeadline' -count=1`.
-- Oracle: Old zero/180-second snapshots retain their budget; new jobs resolve to 300 seconds with explicit 900-second maximum; ordinary calls keep 60 seconds. Partial output plus 429 never authorizes requeue; absent credentials without a trusted recovery indication pauses admission.
-
-### TEST-497: Accepted CPA defaults survive policy evolution
-
-- Type / verifies: integration; issue #134 phases P0/P1.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/budget_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Real PostgreSQL retains accepted timeout snapshots and job identity across a new default; explicit different budgets or changed custom IDs conflict. JSONB key reordering cannot invalidate an otherwise unchanged accepted schema, and comparison never rounds JSON numbers through floating point.
-
-### TEST-498: CPA invocation claims and settlement ledger
-
-- Type / verifies: integration; issue #134 phase P2.
-- Coverage gate: `integration`.
-- Locations: `stateful/batch/ledger_integration_test.go`, `stateful/batch/ledger_expiry_race_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Real PostgreSQL enforces one invocation owner, same-permit reservation acknowledgement under a forced race, exact-owner unknown COMMIT readback, immutable and repeat-safe settlement, safe never-claimed expiry, local-stop generation fencing, additive schema/index compatibility and ordinary metadata without request manifests. Metadata failures cannot create replacement inference permission.
-- Additional oracle: Actual PostgreSQL row-lock waits for expiry and a stale claimant are observed before releasing the owning transaction. Expiry wins without a provider retry and the item remains safely queueable.
-
-
-### TEST-499: Independent CPA invocation and artifact evidence
-
-- Type / verifies: unit; issue #134 phase P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/attempt_execution_test.go`.
-- Command: `go test ./stateful/batch -run '^TestInvocation' -count=1`.
-- Oracle: Fresh invocation claims permit one provider execution; claim losers and uncertain claims cannot execute. Durable execution disables retry/repair/rerun/cache. Lost artifact acknowledgement requires positive identity-bound readback; metadata return contains no response body. Panic never invents transport stop or retains panic contents.
-
-### TEST-500: Independent CPA workflow metadata-only recovery
-
-- Type / verifies: unit; issue #134 phase P3.
-- Coverage gate: `fast`.
-- Locations: `stateful/batch/attempt_workflow_test.go`, `stateful/batch/attempt_finalization_test.go`.
-- Command: `go test ./stateful/batch -run '^TestIndependentAttempt|^TestIndependentFinalization' -count=1`.
-- Oracle: Settlement metadata retries preserve the same owner/observation; failed provider activity acknowledgement and claim redelivery only reconcile retained evidence. Exactly one provider activity is scheduled, with no workflow inference retry. Settlement notices identify the stable pool and authoritative ledger revision.
-- Additional oracle: The combined-finalization version marker retains legacy activity decisions while new attempts use one metadata activity after inference. Known retries retain the same observation; unknown/lost provider returns reconcile without native replay. Failed wake hints cannot invalidate positive settlement.
-
-
-### TEST-501: Bounded idempotent CPA attempt starter
-
-- Type / verifies: unit; issue #134 phases P2/P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/attempt_starter_test.go`.
-- Command: `go test ./stateful/batch -run '^TestAttemptStarter|^TestAttemptSettlementNotice' -count=1`.
-- Oracle: At most 16 metadata starts share one 15-second budget and run concurrently; no provider execution occurs. Every retry preserves the permit/workflow identity with completed-ID reuse rejected. Workflow-already-exists acknowledges the same lifecycle; unknown start acknowledgement retains an unresolved intent. Settlement notifications use the stable pool workflow ID without a Run ID and contain only permit/revision references.
-
-### TEST-502: Independent CPA SQL claim and lost-result recovery
-
-- Type / verifies: integration; issue #134 phase P3.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/attempt_execution_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Real SQL plus local HTTP recovers a bound stored result after losing the provider return and observation acknowledgement. Redelivery cannot execute; exactly one HTTP request and one succeeded item survive. The result endpoint returns the original response, never the internal artifact envelope, after verifying the authoritative ledger owner and scoped item identity.
-
-### TEST-503: Bounded CPA queue selection and scope/job fairness
-
-- Type / verifies: integration; issue #134 phase P3.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/queue_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Real SQL rotates key scopes first and each scope's jobs second, with FIFO items. More jobs cannot buy a key more global turns. Cursor ownership survives another activity/store instance, selection returns no input payload and mints no permit, and expired/active/unpersisted-intent items cannot be selected. Stale generations and oversized pages reject. A 1,000-live-waiter page fits the unchanged metadata transaction deadline. A separate iterative oracle checks uneven owner rotation. Additive/repeated FIFO index migration preserves accepted items and rejects a weaker same-named index.
-
-### TEST-504: CPA pool state, admission epochs and bounded continuation
-
-- Type / verifies: unit; issue #134 phase P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/pool_state_test.go`.
-- Command: `go test ./stateful/batch -run '^TestPoolState' -count=1`.
-- Oracle: Windows anchor on confirmed claims using pool receipt time; unconfirmed starts never refill automatically. Settlement applies once; capacity needs positive local stop. Only the current probe reopens at adapted pace, preserving its new dispatch origin. Terminal throttling does not refund credits. Never-sent work requires independent worker readiness without halving CPA pace. A 1,000-outstanding-permit snapshot is below 256 KiB and retains identities/sequence; no historical job list grows in the snapshot.
-
-### TEST-505: CPA pool Temporal continuation and metadata recovery
-
-- Type / verifies: unit; issue #134 phase P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/pool_workflow_test.go`.
-- Command: `go test ./stateful/batch -run '^TestPoolWorkflow|^TestPoolPolicy' -count=1`.
-- Oracle: Pool continuation carries active independent attempts, unknown start intents and restrictions without draining inference. Initialization outage cannot indefinitely prevent continuation. Recovery uses the exact eligible timer rather than rounding an empty local queue to the generic poll interval. All metadata failures retain grant identity.
-- Additional oracle: An actual policy result survives idle/continuation. Policy signals shrink/increase a cap with active work while preserving permit IDs, window budget and restrictions; new grants retain accepted budgets/deadlines. Old accepted SQL snapshots remain owned by TEST-497.
-
-
-### TEST-506: CPA provider/control worker ownership and shutdown
-
-- Type / verifies: unit; issue #134 phase P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/workers_test.go`.
-- Command: `go test ./stateful/batch -run '^TestWorkers' -count=1`.
-- Oracle: Independent inference and readiness use a separate provider task queue within the same worker lifecycle. V1 workflow/activity registrations remain available. Failed control startup stops the owned provider worker, normal shutdown stops both once, and worker shutdown cancels the provider context before local-stop evidence is recorded.
-- Deployment relationship: parse the actual worker overlay and require its stop grace to cover both configured sequential SDK worker waits plus at least ten seconds for process cleanup.
-
-### TEST-507: Real CPA pool rollover with an active native HTTP call
-
-- Type / verifies: integration; issue #134 phases P3/P4.
-- Coverage gate: `release`.
-- Location: `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Owned real Temporal/PostgreSQL/Garage plus the production root/native HTTP/SSE and result projection retain one held native call across a changed pool run ID. Another job completes using the other available slot while the held call remains active. Exactly four globally distinct requests/results, peak overlap at most two, no lost outstanding permits and sequence preserved across continuation. The fixture explicitly registers manifests with V2; default enqueue/handoff adoption is a separate gate.
-
-### TEST-508: CPA status publication and job-coalesced heartbeats
-
-- Type / verifies: integration; issue #134 phases P1/P3.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/pool_progress_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: PostgreSQL publication pages are bounded, pool/generation scoped and do not change item counts/progress. Identical five-second ticks coalesce; a real gate transition changes reason without fabricating progress or refreshing a recent heartbeat. Provider byte progress and liveness remain distinct and require the invocation's exact claim.
-
-### TEST-509: CPA waiting projection and publication lifecycle
-
-- Type / verifies: unit; issue #134 phases P1/P3.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/pool_progress_test.go`, `stateful/batch/pool_workflow_test.go`.
-- Command: `go test ./stateful/batch -run '^TestPoolWaiting|^TestPoolWorkflow' -count=1`.
-- Oracle: Waiting causes derive from actual pool gates. Unanchored windows, active recovery probes and uncertain execution do not invent an ETA. A restricted pool pages status and emits five-second liveness without any provider work; cursor and restrictions survive continuation.
-
-### TEST-510: CPA legacy authority handoff at the SQL fence
-
-- Type / verifies: integration; issue #134 phases P0/P4.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/handoff_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Active legacy execution and unknown local-stop evidence block generation transfer without mutation. A drained handoff is repeat-safe, preserves accepted zero/180-second snapshots and artifacts, and fences obsolete grants. Empty bootstrap cannot reset existing authority/data.
-
-### TEST-511: CPA V1 drain protocol and carried V2 controller
-
-- Type / verifies: unit; issue #134 phase P4.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/workflows_test.go`, `stateful/batch/handoff_test.go`.
-- Command: `go test ./stateful/batch -run '^TestDispatcherDrainsOwnedExecution|^TestDispatcherReplays' -count=1`.
-- Oracle: The namespaced upgrade signal stops new V1 grants and waits for its owned provider activity/settlement before continuing the same identity into V2. Controller window budget and monotonic sequence survive. Retained V1 histories still replay.
-
-### TEST-512: CPA real handoff, compatible enqueue and cooldown restart
-
-- Type / verifies: integration; issue #134 phases P3/P4.
-- Coverage gate: `release`.
-- Location: `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Real Temporal/PostgreSQL/Garage and native HTTP validate V1 quiesce/drain, immutable accepted work, mixed legacy/new artifact downloads and future API submissions routed into V2. Empty initialization invokes no provider. V2 reports actual throttling/eligibility/heartbeat, survives worker restart in cooldown and completes 24 items in exactly 25 provider requests with overlap <=2.
-
-### TEST-513: Claimed CPA execution survives job expiry during finalization
-
-- Type / verifies: integration; issue #134 phases P1/P4.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/finalization_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Expiry cannot overwrite an item owned by a current permit. Its positively completed attempt can still settle once. V2 status exposes the original execution deadline and a separate 30-second metadata finalization deadline without extending provider execution.
-
-### TEST-514: CPA job lifecycle waits for owned finalization
-
-- Type / verifies: unit; issue #134 phases P1/P4.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/workflows_test.go`.
-- Command: `go test ./stateful/batch -run '^TestBatchWorkflow' -count=1`.
-- Oracle: The job lifecycle expires never-started work once at its execution deadline, then observes claimed-attempt finalization without scheduling inference or resetting deadlines. Historical workflow version behavior remains available; the queued-expiry fixture reflects the mutation proved at the SQL boundary.
-
-### TEST-515: Live ordinary dispatch metadata and shared CPA queue
-
-- Type / verifies: integration; issue #134 phase P5 foundation.
-- Coverage gate: `integration`.
-- Location: `stateful/batch/request_admission_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Ordinary permits require an exact scoped live waiter, accepted deadline/budget and owner nonce. Cancellation/liveness expiry cannot authorize abandoned inference or pretend an active claim stopped. Safe never-sent grants settle after cancellation races. Ordinary success retains metadata without batch manifests/artifacts and cannot be overwritten. Jobs and live requests rotate by scope then owner using one sequence/cursor, pending intents and reservations are excluded, and pool waiting publication shares bounded/coalesced pages. Twenty-four-hour pruning requires positive local stop and pool-applied settlement; unresolved claims remain. Additive schema/index checks reject weaker shapes. This does not establish the gateway adapter or mixed provider load.
-
-### TEST-516: Ordinary request grants and retirement ownership
-
-- Type / verifies: unit; issue #134 phase P5 foundation.
-- Coverage gate: `fast`.
-- Location: `stateful/batch/request_pool_test.go`.
-- Command: `go test -race ./stateful/batch -run '^TestPoolRequest|^TestRequestStarter|^TestPoolWorkflowRetires' -count=1`.
-- Oracle: Ordinary grants consume the existing shared cap/window, retain separate same-scope request identities and refund only positively never-sent work. Their metadata starter cannot spawn a durable provider workflow. Pool settlement acknowledgements retry without inference, retire only positively stopped/applied requests and carry unresolved execution across continuation.
-
-### TEST-517: Ordinary CPA per-dispatch adapter and uncertainty
-
-- Type / verifies: unit; issue #134 phase P5.
-- Coverage gate: `fast`.
-- Location: `stateful/cpa_admission_test.go`, `internal/gateway/httpapi/ordinary_admission_test.go`.
-- Command: `go test -race ./stateful ./internal/gateway/httpapi -run '^TestCPAAdmission|^TestOrdinaryAdmission' -count=1`.
-- Oracle: Ordinary managed CPA requests cannot bypass unavailable admission. Retry/repair dispatches retain the selected model/options, one logical execution ID, distinct permits/owners/ordinals and the original deadline. Queued cancellation never enters the provider; metadata uncertainty cannot repeat inference; panic never invents transport stop. Post-entry transport/partial-output uncertainty is not automatically retried and sends additive SDK retry suppression without changing OpenAI HTTP status or trusted retry floors. Unmanaged providers and model discovery bypass CPA admission; waiting/polling does not fabricate native entry, progress or ETA.
-- The queued cancellation fixture cancels only after positive enqueue acknowledgement, requiring exactly one closed waiter and no native entry. A separate already-expired real context requires `DeadlineExceeded`, zero queued waiters and zero native entry; setup scheduling cannot silently change the scenario.
+- Location: `stateful/admission_executor_test.go`, `internal/gateway/httpapi/ordinary_admission_test.go`.
+- Command: `go test -race ./stateful ./internal/gateway/httpapi -run '^TestClassifyDispatch|^TestOrdinaryAdmission' -count=1`.
+- Oracle: Ordinary managed CPA requests acquire a fresh `*admission.Lease` per dispatch, retain selected model/options and original deadline, abort queued pre-dispatch cancellation with zero upstream POSTs, and preserve post-dispatch transport/partial-output uncertainty (`execution_unconfirmed`, `x-should-retry: false`) without automatic replay. Unmanaged providers and model discovery bypass CPA admission.
 
 ### TEST-518: Additive ordinary-admission status schema migration
 
@@ -2513,108 +2315,21 @@ required subtest per row ID after the validator checks interaction coverage.
 - Command: `node scripts/run-test-tier.mjs --task go-integration`.
 - Oracle: Only the exact retained legacy tracking schema migrates to additive admission stage/reasons. Accepted invocation owner, status, deadline and unrelated data survive; repeated schema application is stable. Admission waiting with unknown eligibility stores and returns no fabricated ETA. Existing incompatible-schema rejection remains required.
 
-### TEST-519: Real ordinary and durable CPA shared admission
+### TEST-520: Mixed V3 load identity, shared admission and resource qualification
 
-- Type / verifies: integration; issue #134 phase P5.
-- Coverage gate: `release`.
-- Location: `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Real Temporal/PostgreSQL/Garage and native HTTP share one cap across a held durable call and two authenticated ordinary scopes. Waiting lookup respects key isolation and actual pool capacity. A queued timeout cannot later infer. Both ordinary OpenAI endpoints preserve completed JSON/SSE behavior. Warm cache bypasses permits; ordinary execution creates no batch manifest or reference history. Actual native request counts/overlap, immutable metadata settlement and the existing durable result boundary remain checked. This is a bounded compatibility case, not 1,000/10,000-call or live CPA throughput acceptance.
-- Refusal fixture: Hold the first native response until the durable job is visibly queued behind its permit, then release the simulated 429. Observe both ordinary and durable `provider_throttled` status before asserting the original exact attempt/execution identity and provider-call counts. Job submission must not consume the seven-second cooldown observation window.
-- CPA transport: Both ordinary public JSON and final-only SSE calls require native upstream `stream: true`, matching PR #169. Public JSON/SSE envelopes, shared capacity, exact dispatch counts, retry identity and uncertainty assertions remain required.
-
-### TEST-520: Mixed V2 load identity, shared admission and resource qualification
-
-- Type / verifies: explicit integration/endurance; issue #134 phase P5.
+- Type / verifies: explicit integration/endurance; single-gateway mixed contention scale.
 - Coverage gate: `temporal-endurance`.
 - Location: `internal/gateway/httpapi/jobs_mixed_endurance_integration_test.go`; SDK helpers stay in the approved `jobs_temporal_integration_test.go` boundary.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-endurance`; individual profiles can be selected through the runner's focused manifest.
+- Command: `node scripts/run-test-tier.mjs --task go-temporal-endurance`.
 - Serial resource: process-wide Go heap/goroutine counters and the shared measurement host. The canonical endurance task enforces `-parallel=1`; the measured clients and provider dispatches remain concurrent.
-- Oracle: Two separately composed API instances/database pools and two bearer scopes share one V2 account pool at cap 128. The local 5 ms provider has no external quota; no real credentials/provider are used. The 1,000 profile mixes 800 durable and 200 concurrent ordinary tasks; the 10,000 profile mixes 9,000 durable and 1,000 concurrent ordinary tasks. Every custom ID/result and actual native HTTP start is counted once; original ordinary deadlines remain. Cross-key result isolation, empty outstanding/start/retirement state, correct ledger ownership/artifact boundaries and continuation are required. Progress logs and retained timing/heap/goroutine/database/workflow reports support resource and overhead qualification, not live CPA throughput claims.
+- Oracle: Single-container gateway + embedded `HLLMBatchJobV3` worker shares one in-process `*admission.Gate` at cap 128 across concurrent durable jobs and ordinary `/v1/responses` calls from two bearer scopes. Every custom ID/result and native HTTP start is counted once with peak concurrency `<= 128`.
 
-### TEST-521: Metadata backpressure and one dispatch-readiness episode
-
-- Coverage gate: `fast`.
-- Tier: T0/T1; `stateful/cpa_admission_test.go`, `stateful/admission_metadata_test.go`, `stateful/admission_signals_test.go`, `stateful/batch/pool_state_test.go`.
-- Command: `go test -race ./stateful ./stateful/batch -run '^TestCPAAdmissionBoundsMetadata|^TestPoolCoalescesOneUnavailable' -count=1`.
-- Read recovery command: `go test -race ./stateful -run '^TestCPAAdmissionRecoversSameWaiter|^TestCPAAdmissionReadRecovery' -count=1`. A temporary unavailable waiter read is observed again with the same waiter and owner, at most three reads per unavailable episode under the original deadline. It enqueues once, claims once and dispatches once after positive readback. Persistent unavailability, missing ownership and cancellation never enter the provider; claim/dispatch acknowledgements are not replayed.
-- Oracle: Twelve concurrent live calls use at most two enqueue/poll operations and two existing-permit operations per API instance, while all twelve native dispatches can overlap and still execute once. Caller deadlines/cancellation remain authoritative; the metadata bound never spans native I/O. Overlapping/recent successful wake hints coalesce without dropping settlement notices; canceled callers and failed acknowledgements remain distinct. A single unclaimed expiry wave creates one two-second readiness floor rather than compounding to thirty seconds; the workflow version gate retains historical behavior for old histories. The separate pending-claim bound survives continuation, is not released by workflow-start acknowledgement alone, and preserves all 128 active permits. Durable claim hints run alongside native execution without blocking entry; a version marker preserves legacy actor decisions.
-
-
-### TEST-522: Ledger connection queue and original execution deadlines
-
-- Coverage gate: `integration`.
-- Tier: T3; `stateful/batch/ledger_capacity_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: A real one-connection pgx pool and acquisition tracer hold metadata in the connection queue longer than the 600 ms SQL transaction budget. Once the slot is released, the read succeeds under its original caller deadline. A separately canceled caller enters no SQL. SQL statement/transaction deadlines remain unchanged; waiting cannot authorize inference or reset execution deadlines. A concrete pgx acquisition boundary is necessary for this cancellation/queue oracle.
-
-
-### TEST-523: Positive same-owner recovery after an uncertain claim acknowledgement
+### TEST-529: Optional deterministic recovery padding configuration and gate jitter
 
 - Coverage gate: `fast`.
-- Location: `stateful/batch/attempt_execution_test.go`.
-- Command: `go test -race ./stateful/batch -run 'LostClaimAck' -count=1`.
-- Oracle: A lost claim COMMIT acknowledgement and failed readback cannot enter the provider. Only a later positive same-fresh-nonce local-stop CAS can stage a known never-dispatched observation. Foreign/missing ownership remains unconfirmed, terminal outcomes remain immutable, and metadata-only settlement returns known never-entry to the queue without consuming a provider attempt or writing a result artifact. The real PostgreSQL case commits the claim before dropping its acknowledgement; native execution remains exactly zero.
-
-
-### TEST-524: Real committed-claim recovery without provider entry
-
-- Coverage gate: `integration`.
-- Location: `stateful/batch/attempt_execution_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Commit a real PostgreSQL claim, drop its acknowledgement and fail the first readback. A later positive same-owner local-stop CAS stages known never-entry; settlement returns the item to the queue with no consumed provider attempt, no result artifact and exactly zero native executions. This is the concrete SQL boundary for TEST-523; absent/foreign proof cannot be replaced by an inference retry.
-
-
-### TEST-525: Bounded durable pool wakes and authoritative trailing readback
-
-- Coverage gate: `fast`.
-- Tier: T1; `stateful/batch/pool_wake_test.go`, `stateful/batch/pool_workflow_test.go`.
-- Command: `go test -race ./stateful/batch -run '^TestDurablePoolWake|^TestPoolOneWake' -count=1`.
-- Oracle: Concurrent positively stopped successful settlements and positive claim hints share one bounded collection/RPC without granting or releasing capacity. Arrivals after sealing require a trailing batch; canceled followers/owners cannot discard other committed hints. Failures are not cached, the original earlier deadline wins, RPC lifetime is at most one second, and pools stay isolated. Restrictions/refusals/uncertain outcomes bypass successful batches. SDK virtual time proves one hint reads all outstanding SQL settlements before the five-second fallback, while a fabricated revision alone releases no permit. Ordinary notice forwarding remains independently unchanged.
-
-
-### TEST-526: Real lost Temporal start acknowledgement and independent replay
-
-- Coverage gate: `integration`.
-- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: A real Temporal start succeeds before its caller receives a synthetic acknowledgement loss. Retrying the exact reservation/Workflow ID while local native HTTP is blocked resolves the existing execution, retains one ledger ordinal and active permit, and produces exactly one HTTP call and validated artifact result. Real independent-attempt history replays through the combined-finalization version marker. No mock replaces PostgreSQL, Temporal, native HTTP or Garage; only the lost caller acknowledgement is injected.
-
-
-### TEST-527: Real persistence blockage after native result completion
-
-- Coverage gate: `integration`.
-- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Hold only the test invocation ledger row after confirmed native HTTP entry. Release HTTP while its local-stop/observation/settlement writes are blocked. Require a positively bound Garage artifact and real Temporal finalization retry before releasing the row. The retained observation then settles once, returns one validated result, keeps the original claim/ordinal, and releases pool capacity with exactly one provider HTTP call. The database, native HTTP, Temporal retry, artifact and recovery are real; no inference is replayed.
-
-### TEST-528: Same-invocation acknowledgement readback without repeated writes
-
-- Coverage gate: `integration`.
-- Tier: T3; `stateful/batch/acknowledgement_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-integration`.
-- Oracle: Commit a real claim/dispatch intent, lose its acknowledgement and abort the first readback transaction with a real SQL error. A bounded read-only retry can confirm only this invocation's fresh owner/new intent, producing one native HTTP call, artifact and ledger ordinal without repeating the write. A recorded prior intent, foreign/absent/terminal/stopped/expired/fenced ownership or persistent failed readback cannot authorize native entry; activity redelivery remains non-authorizing. Existing permanent unknown-COMMIT/no-provider oracles remain.
-
-### TEST-529: Optional deterministic recovery padding and history compatibility
-
-- Coverage gate: `fast`.
-- Tier: T0/T1; `stateful/batch/recovery_jitter_test.go`, `stateful/batch/pool_workflow_test.go`, `cmd/harden-llm-gateway/batch_config_test.go`.
-- Command: `go test -race ./stateful/batch ./cmd/harden-llm-gateway -run '^TestRecoveryJitter|^TestPoolRecoveryJitter|^TestBatchRecoveryJitter' -count=1`.
-- Oracle: Recovery jitter defaults to zero, accepts only 0–1,000 ms, never changes ordinary dispatch pacing or shortens trusted/fallback floors, and selects padding once per new scheduled deadline. A fixed SHA-256 vector freezes version-one behavior; continuation/config changes preserve a recorded choice. A successful probe clears padding and single-probe/cap rules remain. Snapshot checks reject corrupt choices; SDK version markers retain exact legacy deadlines. The explicit configuration is shared by API/worker Compose without adding credentials or services.
-
-### TEST-530: Actual worker-process death after native HTTP entry
-
-- Coverage gate: `integration`.
-- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Launch only a test-owned worker with private bootstrap and a clean environment against owned Temporal/PostgreSQL/Garage and local TLS HTTP. After confirmed native entry, SIGKILL and Process.Wait prove actual death. Restart compatible control; require a terminal unconfirmed result with no native replay or invented artifact/stop and retain capacity. Only explicit audited same-owner stop backed by that exit proof releases capacity, preserving identical public terminal bytes and one provider call. No shared worker/process is killed, and no heartbeat/lease is treated as stop proof.
-
-### TEST-531: Real late artifact after authoritative expiry settlement
-
-- Coverage gate: `integration`.
-- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
-- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
-- Oracle: Let actual native HTTP produce a validated result, then delay its real Garage write. Advance only the owned ledger's resolved deadline to expiry; require authoritative terminal unconfirmed settlement before releasing storage. The genuine same-owner completed artifact must exist afterward, but the public result remains byte-identical unconfirmed, inference stays one call/ordinal, and actual owner stop advances only its settlement revision and releases capacity. No late object can promote or overwrite terminal inference.
+- Tier: T0/T1; `cmd/harden-llm-gateway/batch_config_test.go`, `stateful/admission/gate_test.go`.
+- Command: `go test -race ./stateful/admission ./cmd/harden-llm-gateway -run '^TestBatchRecoveryJitter|^TestGate' -count=1`.
+- Oracle: `HARDEN_LLM_BATCH_RECOVERY_JITTER_MS` defaults to zero, accepts only `0..1000` ms, never shortens trusted `Retry-After` or fallback cooldown floors, and applies deterministic recovery padding inside `stateful/admission.Gate`.
 
 ## 34. Retired consumer service-chain fixture
 
@@ -2706,18 +2421,11 @@ are selected by the planned `TestSearchProvenance`, `TestWebSearchRequestParity`
 - Oracle: Reuse TEST-540's actual TLS/router/core/admission fixture for no-header timeout, partial-output disconnect, cancellation, logical deadline and successful completion. Extend exactly one existing dispatch record with finite safe cause/phase labels, accepted generation budget/deadline, bounded stream correlation and existing output/event/terminal facts. Preserve one dispatch, positive local stop, unknown usage, no partial cache write and no automatic replay.
 - Compatibility: A transport/header timeout wrapping `DeadlineExceeded` is distinct from the parent's expired generation deadline. Internal labels serialize to no new JSON properties; no-header failures keep the previous absent stream projection. Raw error text, provider output, addresses and credential material never enter the new labels. Success has no invented failure label.
 
-### TEST-543: Safe shared ledger error classification
-
-- Coverage gate: `fast`.
-- Tier: T0/T1; `stateful/batch/ledger_error_test.go` and `stateful/admission_diagnostics_test.go`.
-- Oracle: The shared mapper preserves a bounded validated PostgreSQL SQLSTATE or safe context class, the existing unavailable error text and `errors.Is(ErrUnavailable)`. It never unwraps the raw driver error. Repeated mapping retains safe facts; known sentinels and missing-row behavior remain unchanged. Recovery and terminal logs share the same safe class, with the same waiter identity, at most two recovery reads and no provider entry on persistent failure.
-- Review correction: `TestCPAAdmissionEarlyFailureLogsSafeClass` exercises pool-generation lookup, enqueue and wake failures through the existing composed service. Each stage retains its SQLSTATE/context class in exactly one existing admission-failure event, makes no provider call or ledger claim and leaves the caller deadline unchanged. The internal failure helper requires an explicit cause; identity-only failures pass `nil`.
-
-### TEST-544: Actual SQL failure and cache-hit diagnostic boundaries
+### TEST-544: Actual cache-hit diagnostic boundary
 
 - Coverage gate: `integration`.
-- Tier: T3; `stateful/batch/ledger_error_integration_test.go` and `stateful/admission_diagnostics_integration_test.go`.
-- Oracle: A real pgx waiter read against an unavailable relation in its unique leased database retains only `postgres_42P01` and `ErrUnavailable`. A real PostgreSQL-backed cache hit after actual TLS/router/admission completion creates no additional dispatch event, provider attempt or native call and never replays provider latency as cache latency. Existing runner-owned service lifecycle and cleanup remain required.
+- Tier: T3; `stateful/admission_diagnostics_integration_test.go`.
+- Oracle: A real PostgreSQL-backed cache hit after actual TLS/router/admission completion creates no additional dispatch event, provider attempt or native call and never replays provider latency as cache latency. Existing runner-owned service lifecycle and cleanup remain required.
 
 ### TEST-545: Native text-bound URL citations and partial metadata
 
@@ -2781,3 +2489,68 @@ are selected by the planned `TestSearchProvenance`, `TestWebSearchRequestParity`
 - Coverage gate: `fast`.
 - Tier: T0; `TestOrdinaryOptionContract` in `api/contract_test.go`. Execute `make test-parity`.
 - Oracle: Validate native Chat and Responses extensions, explicit false storage, standalone verbosity and supported reasoning against the canonical OpenAPI. Reject storage requests, unsupported result fields and reserved controls. Batch options and the nested harden object retain closed admission. Ordinary function declarations admit explicit caching and refresh. TEST-403 compares complete JSON and final-only SSE replays, including SDK-readable function calls, on both ordinary endpoints. TEST-011 checks typed assistant output alongside user-defined structured JSON. The packaged schema remains byte-identical under TEST-436.
+
+## 37. Single-egress CPA admission gate and Temporal batch jobs V3 (issue #201)
+
+### TEST-550: Single-egress admission gate concurrency, slot isolation, quota window, cooldown, and round-robin fairness
+
+- Coverage gate: `fast`.
+- Tier: T0; `stateful/admission/gate_test.go`.
+- Command: `go test -race ./stateful/admission -count=1`.
+- Oracle: Deterministic injected clock verifies 128-slot concurrency (`stopped=true` releases via `lease.Release(KindUnconfirmed)` granting 128/128; `stopped=false` pins strictly 1 of 128 slots while 127 remain grantable with peak `<= 128`), `sync.Once` idempotent `(*Lease).Release` returning `true` once and `false` on duplicate/foreign releases, `Snapshot().OldestActiveAgeMS`, anchored `200/61s` window (pre-output `429` refund vs `unconfirmed` non-refund), AIMD + `Retry-After` single-probe recovery with straggler fencing and `0..1000ms` jitter, `401/403` global `Paused` + `Resume()`, independent second `Gate`, plain per-scope round-robin FIFO fairness, and pre-dispatch cancel/deadline/drain returning `0` active leases under `-race` across 10,000 concurrent acquisitions.
+
+### TEST-551: Reusable admission package stdlib-only and Temporal import boundaries
+
+- Coverage gate: `fast`; registered in `go-unit` (`go-static` also executes `./internal/testkit/...`).
+- Tier: T0; `internal/testkit/temporal_boundaries_test.go`.
+- Command: `go test ./internal/testkit -run 'Boundaries' -count=1`.
+- Oracle: Go AST inspection confirms `stateful/admission/*.go` (non-test) imports exclusively Go standard-library packages and `go.temporal.io/*` imports remain confined to `stateful/batch/`, `cmd/harden-llm-gateway/batch.go`, `internal/integrationtest/temporal.go`, and `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
+
+### TEST-552: Unified stream truncation, zero-output mid-stream error uncertainty, and canonical `ClassifyDispatch`
+
+- Coverage gate: `fast`.
+- Tier: T1; `internal/providers/stream_uncertainty_test.go`, `stateful/admission_executor_test.go`.
+- Command: `go test ./internal/providers ./stateful -run 'StreamUncertainty' -count=1`.
+- Oracle: HTTP 200 SSE streams emitting reasoning/progress events (`OutputBytes == 0`) followed by `response.failed`, `error`, EOF, or late post-deadline completion return `InferenceUnconfirmed() == true`, suppress retries and JSON repair, and classify as `unconfirmed` through `stateful.ClassifyDispatch`; zero-event pre-output `429`/`503` controls retain retry eligibility.
+
+### TEST-553: Gateway synchronous admission executor, `WithBeforeDispatch`, shared write deadlines, error taxonomy, and Luna 180 s `/api/v1/run` SSE contract
+
+- Coverage gate: `fast`.
+- Tier: T1; `internal/gateway/httpapi/cpa_gate_contract_test.go`.
+- Command: `go test ./internal/gateway/httpapi ./httpclient -run '^TestCPAGate' -count=1`.
+- Oracle: Pre-dispatch cancel and admission expiry dispatch `0` POSTs (`/api/v1/run` retains `deadline_exceeded` + `stopReason: "deadline_exceeded"` + `attempts[0].code: "admission_timeout"` + `providerInvoked: false`; `/v1/*` returns `504 admission_timeout` without `x-should-retry: false`); `WithBeforeDispatch` executes strictly after `gate.Acquire` and aborts with `0` POSTs on error; shared `SetWriteDeadline` protects `>75s` `/v1/*` and `/api/v1/run` responses and fails fast with `503` (`0` POSTs) on error; 180 s Luna completions succeed and post-deadline terminals return `UnknownOutcomeError`; truncated streams and post-dispatch cancels send `1` POST with `execution_unconfirmed` and `x-should-retry: false`; `429 Retry-After`, JSON repair, and `X-HLLM-Tracking-ID` `admission_wait` stage projections pass.
+
+### TEST-554: Clean-cut batch schema v2, raw JSON Garage readback, and `MarkDispatched` CAS commit-fault injection
+
+- Coverage gate: `integration`.
+- Tier: T3; `stateful/batch/store_v2_integration_test.go`.
+- Command: `node scripts/run-test-tier.mjs --task go-integration`.
+- Oracle: Real PostgreSQL 17.9 verifies clean-cut cutover from legacy v1 `batch_*` tables to `hllm_batch_schema_version = 2` (`batch_jobs`, `batch_items` only) leaving `stateful/schema.sql` reference rows byte-identical, canonical `input_digest` idempotency, raw JSON Garage streaming over `item-%04d-%s.json`, atomic `MarkDispatched` CAS with single `claim_id` readback across pre/post-commit faults (`0` duplicate permissions), and immutable `SettleItem` terminal outcomes.
+
+### TEST-555: Temporal `HLLMBatchJobV3` sliding-window workflow, 1-activity happy path, `Retry-After` timers, and crash reconciliation
+
+- Coverage gate: `fast`.
+- Tier: T1; `stateful/batch/workflow_v3_test.go`.
+- Command: `go test -race ./stateful/batch -run '^TestBatchWorkflowV3' -count=1`.
+- Oracle: Temporal `TestWorkflowEnvironment` verifies `<= 128` active item window, 1-activity happy path settling in `ExecuteItem`, `ContinueAsNew` below 4,000 events, native `workflow.NewTimer` `Retry-After` delays up to 16 refusals, `job.Deadline` expiry, pre-dispatch drain leaving `dispatched_at == nil` (`NeverDispatched`), and crash/DB-error reconciliation via `SettleItem` (`dispatched_at == nil` retries; valid Garage `item-%04d-%s.json` settles `completed`; missing object settles `execution_unconfirmed` with `1` POST).
+
+### TEST-556: End-to-end single-container gateway + Temporal batch + real PostgreSQL/Garage contention and fault recovery
+
+- Coverage gate: `integration`.
+- Tier: T3; `internal/gateway/httpapi/jobs_temporal_integration_test.go`.
+- Command: `node scripts/run-test-tier.mjs --task go-temporal-integration`.
+- Oracle: Real Temporal 1.28.4 + PostgreSQL 17.9 + Garage v2.3.0 + single `stateful.Service` and embedded `HLLMBatchJobV3` worker verify 128-slot mixed contention with 1 held active lease (`127` runnable slots serving `/v1/responses`, `/api/v1/run`, and `/v1/jobs`, `peak_in_flight <= 128`, `1` POST on mid-stream truncation, second gate unaffected, `429` global cooldown and `401` global `Paused` + `Resume()`), pre-dispatch restart in `gate.Acquire` (`0` unconfirmed), abrupt mid-stream crash (`execution_unconfirmed`, `1` POST), post-Garage-put crash recovery (`completed`, `1` POST), graceful `SIGTERM`/`gate.Drain()` drain, and 1,000-item idempotency with `workflow_history_events_max < 4000`.
+
+### TEST-557: Single-service gateway batch runtime, five direct OTel gate gauges, Prometheus alerts, removed CLI modes, and log redaction
+
+- Coverage gate: `fast`.
+- Tier: T1; `cmd/harden-llm-gateway/batch_runtime_test.go`.
+- Command: `go test ./cmd/harden-llm-gateway ./internal/gateway/... -run '^TestSingleServiceBatchAndGateTelemetry' -count=1`.
+- Oracle: Retired `worker`, `batch-upgrade`, and `batch-policy` subcommands fail with `unknown command`; `serve` shares one `stateful.Service` and one env-configured `*admission.Gate` across HTTP and embedded batch activities; OTel `ManualReader` observes live `hllm_cpa_gate_active`, `hllm_cpa_gate_oldest_active_age_ms`, `hllm_cpa_gate_waiters`, `hllm_cpa_gate_cooling`, and `hllm_cpa_gate_paused` gauges; `deploy/prometheus/rules/harden-llm-cpa-gate.yaml` parses with required alert thresholds and is registered in `deploy/prometheus/prometheus.yaml`; structured metadata-failure logs emit safe stage/duration/error_class fields with zero leaked secrets or prompts.
+
+### TEST-558: Query Analytics `httpclient` consumer contract for deadlines, cache modes, cancellation, and key isolation
+
+- Coverage gate: `fast`.
+- Tier: T1; `httpclient/qa_consumer_contract_test.go`.
+- Command: `go test ./httpclient -run '^TestQueryAnalyticsConsumerContract$' -count=1`.
+- Oracle: Real `httpclient.Client` against `httpapi.API` and `*admission.Gate` verifies blocked pre-dispatch admission deadlines send `0` POSTs and return `*httpclient.RunFailure` (`deadline_exceeded`, `stopReason: "deadline_exceeded"`, `ProviderInvoked == false`, `Attempts[0].Code == "admission_timeout"`), post-dispatch uncertainty across all cache modes (`off`, `cache`, `refresh`) sends `1` POST with `0` cache writes returning `*httpclient.UnknownOutcomeError`, pre-dispatch cancellation sends `0` POSTs, and a second API key completes runs unaffected while another slot is held open.
