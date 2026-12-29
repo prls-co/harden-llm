@@ -196,7 +196,7 @@ func TestSingleServiceBatchAndGateTelemetry(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitCtx, cancelWait := context.WithCancel(context.Background())
-		waiting := make(chan struct{})
+		waiting := make(chan struct{}, 1)
 		waitDone := make(chan error, 1)
 		go func() {
 			_, e := gate.Acquire(waitCtx, strings.Repeat("b", 64), func(admission.WaitState) {
